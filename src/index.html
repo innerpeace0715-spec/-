@@ -25,6 +25,10 @@
       <button class="ib" data-tool="sign" title="서명 (G): 한 번 더 누르면 다시 그리기"><svg viewBox="0 0 20 20"><path d="M2.5 14.5c2-4.5 3.5-8 5-8 1.8 0-1.5 7 .5 7 1.5 0 2-3.5 3.5-3.5 1.2 0 .5 2.5 2 2.5 1 0 1.8-1 4-1"/><path d="M2.5 17.5h15"/></svg></button>
       <button class="ib" data-tool="region"><svg viewBox="0 0 20 20"><path d="M10 3.2c4 0 7 2.9 7 6.6 0 3.8-3.2 6.9-7.3 6.9-3.8 0-6.7-2.8-6.7-6.4 0-2.6 1.5-4.9 3.9-6"/><circle cx="9.8" cy="9.8" r="2.3"/><path d="M11.5 11.5l2 2"/></svg></button>
     </div>
+    <div class="seg" id="eraseMode" hidden>
+      <button class="tb" data-m="stroke" title="획 지우개: 닿은 획을 통째로 지웁니다">획</button>
+      <button class="tb" data-m="pixel" title="픽셀 지우개: 문지른 곳만 지웁니다">픽셀</button>
+    </div>
     <div class="seg" id="colors"></div>
     <input type="range" id="width" min="1" max="24" step="1" title="굵기">
     <div class="seg">
@@ -85,6 +89,7 @@
 </main>
 
 <div id="toast" hidden></div>
+<div id="tip" hidden></div>
 <div id="print"></div>
 <dialog id="dlg"></dialog>
 <input type="file" id="filePick" accept=".pdf,image/*" hidden>

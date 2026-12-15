@@ -72,10 +72,14 @@ body::before {
 /* ── 떠 있는 도구 막대 ── */
 #bar {
   position: absolute; z-index: 10; top: 10px; left: 10px; right: 10px; height: 54px; padding: 0 10px;
-  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
   border-radius: 19px;
 }
 .group { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.group { flex: none; }
+.group:first-child { flex: 1 1 0; overflow: hidden; }
+.group > *, .seg > * { flex: none; }   /* 좁아져도 단추끼리 겹치지 않게 줄어들지 않는다 */
+#docInfo { flex: 0 1 auto; }
 .group:last-child { justify-content: flex-end; }
 .seg {
   position: relative; display: flex; align-items: center; gap: 2px; padding: 3px;
@@ -118,6 +122,16 @@ body::before {
 }
 .sw.on { box-shadow: 0 0 0 2px var(--glass-strong), 0 0 0 4px var(--accent); }
 #width { width: 64px; accent-color: var(--accent); }
+#eraseMode .tb { min-width: 0; padding: 0 12px; }
+#eraseMode .tb.on { background: var(--lens); box-shadow: 0 1px 4px rgba(0, 0, 0, .14), inset 0 1px 0 var(--edge); color: var(--accent); font-weight: 600; }
+#tip {
+  position: fixed; z-index: 50; max-width: 280px; padding: 6px 11px; border-radius: 11px; font-size: 12px; line-height: 1.4; pointer-events: none;
+  color: var(--text); background: var(--glass-strong); border: 1px solid var(--hair); box-shadow: 0 6px 20px rgba(0, 0, 0, .18);
+  -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%);
+  animation: tipin .12s ease;
+}
+#tip b { font-weight: 600; } #tip span { color: var(--text2); }
+@keyframes tipin { from { opacity: 0; transform: translateY(-3px); } }
 
 #docInfo { display: flex; flex-direction: column; min-width: 0; margin-left: 4px; line-height: 1.25; }
 #docName { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -249,9 +263,14 @@ dialog .foot { display: flex; gap: 8px; justify-content: flex-end; padding: 14px
 dialog .foot .tb { min-width: 92px; height: 34px; border-radius: 17px; }
 dialog input[type="password"] { height: 34px; padding: 0 11px; }
 #sigPad { background: #fff; border: 1px solid var(--hair); border-radius: 14px; touch-action: none; cursor: crosshair; display: block; }
-dialog.wide { width: min(720px, 94vw); }
+dialog.wide { width: min(760px, 94vw); }
+dialog.wide .body { max-height: 74vh; }
+.kgroups { display: flex; flex-direction: column; gap: 6px; }
+.kgroups h4 { margin: 6px 0 0 2px; font-size: 11.5px; font-weight: 600; color: var(--text2); }
+.kgroups h4:first-child { margin-top: 0; }
+.krowend { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .kitems { display: flex; flex-wrap: wrap; gap: 6px; }
-.kitem { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-radius: 999px; border: 1px solid var(--hair); background: var(--chip); color: var(--text); font: inherit; font-size: 13px; cursor: default; transition: background-color .14s ease, box-shadow .14s ease, border-color .14s ease; }
+.kitem { display: flex; align-items: center; gap: 7px; padding: 4px 6px 4px 11px; border-radius: 999px; border: 1px solid var(--hair); background: var(--chip); color: var(--text); font: inherit; font-size: 13px; cursor: default; transition: background-color .14s ease, box-shadow .14s ease, border-color .14s ease; }
 .kitem:hover { background: var(--hover); }
 .kitem.sel { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(0, 122, 255, .2); }
 .kitem kbd { font: inherit; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--accent); color: #fff; }
@@ -281,5 +300,7 @@ dialog.wide { width: min(720px, 94vw); }
 }
 
 @media (max-width: 1240px) { #docInfo { display: none; } }
-@media (max-width: 1040px) { #width { display: none; } }
+@media (max-width: 1120px) { #btnKeys { display: none; } }
+@media (max-width: 1080px) { #btnPrint { display: none; } #colors { gap: 4px; padding: 3px 6px; } #bar { gap: 6px; padding: 0 8px; } }
+@media (max-width: 990px) { #zoomSeg .ib { display: none; } }
 @media (prefers-reduced-motion: reduce) { *, body::before { transition: none !important; animation: none !important; } }

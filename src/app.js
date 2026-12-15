@@ -12,6 +12,7 @@ const MAX_PIXELS = 16e6;                     // 쪽 하나에 쓰는 캔버스 �
 const FONT = '"Segoe UI", "Malgun Gothic", "맑은 고딕", sans-serif';
 const LINE = 1.3;
 const HL_ALPHA = 0.4;
+const COLOR_NAME = { "#1b1b1b": "검정", "#e5484d": "빨강", "#f76b15": "주황", "#ffd60a": "노랑", "#30a46c": "초록", "#0090ff": "파랑", "#8e4ec6": "보라" };
 const COLORS = ["#1b1b1b", "#e5484d", "#f76b15", "#ffd60a", "#30a46c", "#0090ff", "#8e4ec6"];
 const IMAGE_EXT = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 const MEDIA_EXT = ["mp4", "m4v", "webm", "mov", "mkv", "mp3", "wav", "m4a", "ogg", "flac"];
@@ -24,12 +25,27 @@ const S = {
   kind: null, doc: null, bytes: null, name: "", path: null, locked: false,
   pages: [], zoom: 1, tool: "hand", current: 0,
   undo: [], redo: [], dirty: false,
-  cfg: { pen: { color: "#e5484d", width: 3 }, hl: { color: "#ffd60a", width: 14 }, text: { color: "#1b1b1b", width: 6 } },
+  cfg: { pen: { color: "#e5484d", width: 3 }, hl: { color: "#ffd60a", width: 14 }, text: { color: "#1b1b1b", width: 6 }, eraser: { mode: localStorage.getItem("eraser") === "pixel" ? "pixel" : "stroke", width: 10 } },
   hits: [], hitIdx: -1, findToken: 0, docToken: 0,
   keys: { hand: "v", pen: "p", hl: "h", eraser: "e", text: "t", sign: "g", region: "q" },
 };
 const TOOL_LABEL = { hand: "선택(글자 고르기·복사)", pen: "펜", hl: "형광펜", eraser: "지우개", text: "글자 넣기", sign: "서명", region: "서클 투 서치" };
-try { Object.assign(S.keys, JSON.parse(localStorage.getItem("keys") ?? "{}")); } catch {}
+/* 메뉴 단축키. 값은 "C-KeyS"처럼 조합 키(C=Ctrl, A=Alt, S=Shift) + 키 코드. */
+const ACTIONS = {
+  open: ["열기", "C-KeyO"], save: ["저장", "C-KeyS"], find: ["찾기", "C-KeyF"], print: ["인쇄", "C-KeyP"], ocr: ["글자 인식", "C-KeyR"],
+  side: ["축소판", "C-KeyB"], undo: ["실행 취소", "C-KeyZ"], redo: ["다시 실행", "C-KeyY"],
+  zoomIn: ["확대", "C-Equal"], zoomOut: ["축소", "C-Minus"], fit: ["너비에 맞춤", "C-Digit0"], actual: ["실제 크기", "C-Digit1"],
+  full: ["전체 화면", "F11"], main: ["메인 화면으로", "C-KeyM"], close: ["창 닫기", "C-KeyW"], keys: ["단축키 설정", "C-Comma"],
+};
+const EXTRA_COMBO = { "CS-KeyZ": "redo", "C-NumpadAdd": "zoomIn", "CS-Equal": "zoomIn", "C-NumpadSubtract": "zoomOut" };
+const RESERVED_COMBO = ["C-KeyC", "C-KeyV", "C-KeyX", "C-KeyA", "F5", "A-F4"];
+S.akeys = Object.fromEntries(Object.entries(ACTIONS).map(([k, v]) => [k, v[1]]));
+function loadKeys() {
+  try { Object.assign(S.keys, JSON.parse(localStorage.getItem("keys") ?? "{}")); } catch {}
+  try { const a = JSON.parse(localStorage.getItem("akeys") ?? "{}"); for (const k of Object.keys(S.akeys)) if (typeof a[k] === "string") S.akeys[k] = a[k]; } catch {}
+}
+loadKeys();
+window.addEventListener("storage", () => { loadKeys(); applyKeys(); });   // 다른 창(빠른 미리보기)에도 바로 반영
 window.__app = S; // 시험 스크립트용
 if (PEEK) document.body.classList.add("peek", "noside");
 
@@ -527,6 +543,13 @@ function drawOverlay(p) {
     ctx.fillRect(hit.x * k, hit.y * k, hit.w * k, hit.h * k);
   }
   drawAnnots(ctx, p.live ? [...p.annots, p.live] : p.annots, k, p.editing);
+  if (p.eraser && S.tool === "eraser" && S.cfg.eraser.mode === "pixel") {
+    ctx.save();
+    ctx.beginPath(); ctx.arc(p.eraser[0] * k, p.eraser[1] * k, eraserRadius() * k, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.fill();
+    ctx.lineWidth = Math.max(1, k / scale()); ctx.strokeStyle = "rgba(0,0,0,.45)"; ctx.stroke();
+    ctx.restore();
+  }
   if (p.lasso?.length > 1) {
     const dpr = window.devicePixelRatio || 1;
     ctx.save();
@@ -606,7 +629,7 @@ pagesEl.addEventListener("pointerdown", (e) => {
     drawOverlay(p);
   } else if (tool === "eraser") {
     closeEditor(true);
-    drag = { tool, p, before: p.annots };
+    drag = { tool, p, before: p.annots, last: null };
     eraseAt(p, e);
   } else if (tool === "region") {
     closeRegion();
@@ -632,7 +655,7 @@ pagesEl.addEventListener("pointermove", (e) => {
   if (!drag) return;
   const p = drag.p;
   if (drag.tool === "eraser") {
-    eraseAt(p, e);
+    for (const ev of e.getCoalescedEvents?.() ?? [e]) eraseAt(p, ev);
   } else if (drag.tool === "region") {
     const q = toPage(p, e);
     p.lasso.push([clamp(q[0], 0, p.w), clamp(q[1], 0, p.h)]);
@@ -653,9 +676,8 @@ function endDrag() {
   if (d.tool === "pen" || d.tool === "hl") {
     const a = d.p.live; d.p.live = null;
     commit(d.p, [...d.p.annots, a]);
-  } else if (d.tool === "eraser" && d.p.annots !== d.before) {
-    const after = d.p.annots; d.p.annots = d.before;
-    commit(d.p, after);
+  } else if (d.tool === "eraser") {
+    if (d.p.annots !== d.before) { const after = d.p.annots; d.p.annots = d.before; commit(d.p, after); }
   } else if (d.tool === "region") {
     // 그린 모양을 감싸는 네모(조금 여유를 둔다)를 찾을 곳으로 삼는다.
     const pts = d.p.lasso; d.p.lasso = null;
@@ -669,12 +691,69 @@ function endDrag() {
 pagesEl.addEventListener("pointerup", endDrag);
 pagesEl.addEventListener("pointercancel", endDrag);
 
+/** 픽셀 지우개의 반지름(쪽 단위). 화면에서 보이는 크기가 확대와 상관없이 같다. */
+const eraserRadius = () => (4 + S.cfg.eraser.width * 1.3) / scale();
 function eraseAt(p, e) {
-  const hit = hitAnnot(p, toPage(p, e), 8 / scale());
-  if (!hit) return;
-  p.annots = p.annots.filter((a) => a !== hit);
+  const q = toPage(p, e);
+  if (S.cfg.eraser.mode !== "pixel") {
+    const hit = hitAnnot(p, q, 8 / scale());
+    if (!hit) return;
+    p.annots = p.annots.filter((a) => a !== hit);
+    return drawOverlay(p);
+  }
+  // 픽셀 지우개: 빠르게 움직여도 빈틈이 없게 지난 자리와 지금 자리 사이를 촘촘히 지운다.
+  const r = eraserRadius(), from = drag?.last ?? q;
+  const n = Math.max(1, Math.ceil(Math.hypot(q[0] - from[0], q[1] - from[1]) / (r * 0.5)));
+  let annots = p.annots;
+  for (let i = 1; i <= n; i++) {
+    const c = [from[0] + ((q[0] - from[0]) * i) / n, from[1] + ((q[1] - from[1]) * i) / n];
+    let changed = false;
+    const next = [];
+    for (const a of annots) {
+      if (a.type === "pen" || a.type === "hl") { const parts = cutStroke(a, c, r); if (parts.length !== 1 || parts[0] !== a) changed = true; next.push(...parts); }
+      else next.push(a);   // 글자와 서명은 픽셀로 자르지 않는다(획 지우개로 지운다)
+    }
+    if (changed) annots = next;
+  }
+  if (drag) drag.last = q;
+  p.annots = annots; p.eraser = q;
   drawOverlay(p);
 }
+/** 획에서 지우개 원(c, r)에 닿은 부분을 잘라 내고 남은 조각들을 돌려준다. 닿지 않았으면 [a] 그대로. */
+function cutStroke(a, c, r) {
+  const reach = r + a.width / 2, pts = a.pts;
+  const inside = (q) => Math.hypot(q[0] - c[0], q[1] - c[1]) <= reach;
+  // 먼저 닿는지 빠르게 본다(선분과 점 사이 거리).
+  let touched = false;
+  for (let j = 0; j < pts.length && !touched; j++) {
+    const [ax, ay] = pts[j], [bx, by] = pts[Math.min(j + 1, pts.length - 1)];
+    const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+    const t = len2 ? clamp(((c[0] - ax) * dx + (c[1] - ay) * dy) / len2, 0, 1) : 0;
+    touched = Math.hypot(c[0] - ax - t * dx, c[1] - ay - t * dy) <= reach;
+  }
+  if (!touched) return [a];
+  // 점 사이가 성기면 촘촘히 나눈 뒤, 원 밖에 남은 점들의 이어진 구간만 살린다.
+  const step = Math.max(r * 0.35, 0.3), dense = [pts[0]];
+  for (let j = 1; j < pts.length; j++) {
+    const p0 = pts[j - 1], p1 = pts[j], m = Math.ceil(Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) / step);
+    for (let i = 1; i <= m; i++) dense.push([p0[0] + ((p1[0] - p0[0]) * i) / m, p0[1] + ((p1[1] - p0[1]) * i) / m]);
+  }
+  const out = []; let run = [];
+  for (const q of dense) {
+    if (inside(q)) { if (run.length > 1) out.push({ ...a, pts: run }); run = []; }
+    else run.push(q);
+  }
+  if (run.length > 1) out.push({ ...a, pts: run });
+  return out;
+}
+pagesEl.addEventListener("pointermove", (e) => {   // 픽셀 지우개의 크기를 커서 자리에 보여 준다
+  if (S.tool !== "eraser" || S.cfg.eraser.mode !== "pixel" || drag || !e.target.classList?.contains("ov")) return;
+  const p = S.pages[e.target.parentElement.dataset.i];
+  for (const o of S.pages) if (o !== p && o.eraser) { o.eraser = null; drawOverlay(o); }
+  p.eraser = toPage(p, e); drawOverlay(p);
+});
+function clearEraserMark() { for (const p of S.pages) if (p.eraser) { p.eraser = null; drawOverlay(p); } }
+pagesEl.addEventListener("pointerleave", clearEraserMark);
 
 // 글자 입력 상자
 let editor = null;
@@ -779,20 +858,55 @@ async function setTool(tool) {
   document.body.dataset.tool = tool;
   for (const b of document.querySelectorAll("#tools [data-tool]")) b.classList.toggle("on", b.dataset.tool === tool);
   placeIndicator();
-  const c = S.cfg[tool];
-  $("colors").style.visibility = $("width").style.visibility = c ? "visible" : "hidden";
+  const c = S.cfg[tool], er = tool === "eraser";
+  if (!er) clearEraserMark();
+  $("eraseMode").hidden = !er; $("colors").hidden = er;
+  $("colors").style.visibility = c && !er ? "visible" : "hidden";
+  $("width").style.visibility = c && (!er || c.mode === "pixel") ? "visible" : "hidden";
+  $("width").title = er ? "지우개 크기" : "굵기";
   if (c) {
     $("width").value = c.width;
     for (const sw of $("colors").children) sw.classList.toggle("on", sw.dataset.c === c.color);
+    for (const b of $("eraseMode").children) b.classList.toggle("on", b.dataset.m === c.mode);
   }
   if (tool === "sign") toast("서명을 넣을 곳을 누르세요");
 }
 for (const color of COLORS) {
-  const b = el("button", { className: "sw", title: color, onclick: () => { const c = S.cfg[S.tool]; if (c) { c.color = color; setTool(S.tool); } } });
+  const b = el("button", { className: "sw", title: COLOR_NAME[color] ?? color, onclick: () => { const c = S.cfg[S.tool]; if (c) { c.color = color; setTool(S.tool); } } });
   b.dataset.c = color; b.style.background = color;
   $("colors").append(b);
 }
 $("width").oninput = (e) => { const c = S.cfg[S.tool]; if (c) c.width = +e.target.value; };
+$("eraseMode").onclick = (e) => {
+  const m = e.target.closest("[data-m]")?.dataset.m; if (!m) return;
+  S.cfg.eraser.mode = m; localStorage.setItem("eraser", m); setTool("eraser");
+};
+
+/* 단추에 커서를 올리면 이름이 뜬다. 기본 풍선(title)은 느리고 모양이 달라 직접 그린다. */
+{
+  const tip = $("tip"); let timer = 0, owner = null;
+  const hide = () => { clearTimeout(timer); owner = null; tip.hidden = true; };
+  const show = (elx) => {
+    const [name, ...rest] = elx.dataset.tip.split(": ");
+    tip.replaceChildren(el("b", { textContent: name }), ...(rest.length ? [el("br"), el("span", { textContent: rest.join(": ") })] : []));
+    tip.hidden = false;
+    const r = elx.getBoundingClientRect(), t = tip.getBoundingClientRect();
+    const below = r.bottom + 8 + t.height < innerHeight;
+    tip.style.left = clamp(r.left + r.width / 2 - t.width / 2, 6, innerWidth - t.width - 6) + "px";
+    tip.style.top = (below ? r.bottom + 8 : r.top - t.height - 8) + "px";
+  };
+  document.addEventListener("pointerover", (e) => {
+    const elx = e.target.closest?.("[title], [data-tip]");
+    if (elx?.title) { elx.dataset.tip = elx.title; elx.setAttribute("aria-label", elx.title); elx.removeAttribute("title"); }
+    if (elx === owner) return;
+    hide();
+    if (!elx?.dataset.tip || e.pointerType === "touch") return;
+    owner = elx;
+    timer = setTimeout(() => { if (owner === elx && elx.isConnected) show(elx); }, 350);
+  });
+  for (const ev of ["pointerdown", "keydown", "wheel", "blur"]) window.addEventListener(ev, hide, true);
+  document.addEventListener("pointerleave", hide);
+}
 $("tools").addEventListener("click", (e) => { const b = e.target.closest("[data-tool]"); if (b) setTool(b.dataset.tool); });
 $("btnUndo").onclick = undo; $("btnRedo").onclick = redo;
 $("btnOpen").onclick = $("btnStartOpen").onclick = pickAndOpen;
@@ -807,10 +921,17 @@ $("btnOcr").onclick = ocrAll;
 $("btnEdit").onclick = editInMain;
 $("btnKeys").onclick = keySettings;
 
+const ACTION_BTN = { open: "btnOpen", save: "btnSave", find: "btnFind", print: "btnPrint", ocr: "btnOcr", side: "btnSide", undo: "btnUndo", redo: "btnRedo", zoomIn: "btnZoomIn", zoomOut: "btnZoomOut", fit: "btnZoom", keys: "btnKeys", main: "btnEdit" };
 function applyKeys() {
+  for (const [a, id] of Object.entries(ACTION_BTN)) {
+    const b = $(id); b.dataset.base ??= (b.title || b.dataset.tip || "").replace(/ \([^)]*\)/, "");
+    const [name, ...rest] = b.dataset.base.split(": ");
+    b.title = `${name} (${comboName(S.akeys[a])})` + (rest.length ? ": " + rest.join(": ") : "");
+    delete b.dataset.tip;
+  }
   for (const b of document.querySelectorAll("#tools [data-tool]")) {
     const t = b.dataset.tool;
-    b.title = `${TOOL_LABEL[t]} (${S.keys[t].toUpperCase()})` + (t === "sign" ? ": 한 번 더 누르면 다시 그리기" : t === "region" ? ": 동그라미로 둘러 그린 곳의 글자를 읽고 검색" : "");
+    b.title = `${TOOL_LABEL[t].replace(/\(.*\)/, "")} (${S.keys[t].toUpperCase()})` + ({ hand: ": 글자를 끌어 고르고 Ctrl+C로 복사", eraser: ": 획 또는 픽셀 단위로 지우기", sign: ": 한 번 더 누르면 다시 그리기", region: ": 동그라미로 둘러 그린 곳의 글자를 읽고 검색" }[t] ?? "");
   }
 }
 /** 전역 단축키 값(가상 키 코드 | 조합 키 << 16)을 읽기 좋은 이름으로. */
@@ -850,71 +971,100 @@ function plainKey(e) {
   return m ? (m[1] ?? m[2]).toLowerCase() : (e.key ?? "").toLowerCase();
 }
 
+const KB_LABEL = Object.fromEntries(KB_ROWS.flat().map(([code, label]) => [code, label]));
+/** 눌린 키를 "C-KeyS" 꼴로. 조합 키만 눌렀으면 null. */
+function comboOf(e) {
+  if (!e.code || codeMod(e.code) || e.metaKey) return null;
+  const m = (e.ctrlKey ? "C" : "") + (e.altKey ? "A" : "") + (e.shiftKey ? "S" : "");
+  return (m ? m + "-" : "") + e.code;
+}
+function comboName(combo) {
+  const [m, code] = combo.includes("-") ? combo.split("-") : ["", combo];
+  return [m.includes("C") && "Ctrl", m.includes("A") && "Alt", m.includes("S") && "Shift", KB_LABEL[code] ?? code.replace(/^Numpad/, "숫자판 ")].filter(Boolean).join(" + ");
+}
+
 /** 단축키 설정: 항목을 고르고 키를 누르면(또는 자판 그림을 누르면) 그 키에 불이 들어오며 바로 저장된다. */
 async function keySettings() {
   if (PEEK || $("dlg").open) return;
   const dlg = $("dlg");
   const hot = T ? await T.core.invoke("get_hotkeys").catch(() => null) : null;
-  const items = Object.keys(S.keys).map((id) => ({ id, label: TOOL_LABEL[id].replace(/\(.*\)/, ""), global: false }));
-  if (hot) items.push({ id: "quick", label: "빠른 미리보기", global: true }, { id: "circle", label: "화면 서클 투 서치", global: true });
+  const items = [
+    ...Object.keys(S.keys).map((id) => ({ id, label: TOOL_LABEL[id].replace(/\(.*\)/, ""), kind: "tool" })),
+    ...Object.keys(ACTIONS).map((id) => ({ id, label: ACTIONS[id][0], kind: "action" })),
+    ...(hot ? [{ id: "quick", label: "빠른 미리보기", kind: "global" }, { id: "circle", label: "화면 서클 투 서치", kind: "global" }] : []),
+  ];
+  const GROUP = { tool: "도구", action: "메뉴", global: "어디서나" };
   let sel = items[0], armed = 0;   // armed: 자판 그림에서 눌러 둔 조합 키
   const note = el("span", { className: "knote" });
-  const list = el("div", { className: "kitems" });
+  const list = el("div", { className: "kgroups" });
   const board = el("div", { className: "kbd" });
   const keyEl = {};
   for (const r of KB_ROWS) board.append(el("div", { className: "krow" }, ...r.map(([code, label, w]) => (keyEl[code] = el("button", { className: "k", textContent: label, tabIndex: -1, style: `flex-grow:${w};flex-basis:${w * 34}px` })))));
   for (const [code, b] of Object.entries(keyEl)) b.dataset.code = code;
-  const nameOf = (it) => (it.global ? hotkeyName(hot[it.id]) : S.keys[it.id].toUpperCase());
-  /** 항목이 쓰는 키 코드들(조합 키 포함). */
+  const nameOf = (it) => (it.kind === "global" ? hotkeyName(hot[it.id]) : it.kind === "action" ? comboName(S.akeys[it.id]) : S.keys[it.id].toUpperCase());
+  const modCodes = (m) => [(m & 1) && ["ControlLeft", "ControlRight"], (m & 2) && ["AltLeft", "AltRight"], (m & 4) && ["ShiftLeft", "ShiftRight"], (m & 8) && ["MetaLeft"]].filter(Boolean).flat();
+  /** 항목이 쓰는 키 코드들. 첫째가 본 키, 나머지는 조합 키. */
   const codesOf = (it) => {
-    if (!it.global) { const k = S.keys[it.id]; return [/\d/.test(k) ? "Digit" + k : "Key" + k.toUpperCase()]; }
-    const m = hot[it.id] >> 16, out = [vkCode(hot[it.id] & 0xffff)];
-    if (m & 1) out.push("ControlLeft", "ControlRight"); if (m & 2) out.push("AltLeft", "AltRight");
-    if (m & 4) out.push("ShiftLeft", "ShiftRight"); if (m & 8) out.push("MetaLeft");
-    return out;
+    if (it.kind === "tool") { const k = S.keys[it.id]; return [/\d/.test(k) ? "Digit" + k : "Key" + k.toUpperCase()]; }
+    if (it.kind === "global") return [vkCode(hot[it.id] & 0xffff), ...modCodes(hot[it.id] >> 16)];
+    const c = S.akeys[it.id], [m, code] = c.includes("-") ? c.split("-") : ["", c];
+    return [code, ...modCodes((m.includes("C") ? 1 : 0) | (m.includes("A") ? 2 : 0) | (m.includes("S") ? 4 : 0))];
   };
-  const say = (t) => { note.textContent = t ?? `"${sel.label}"에 쓸 키를 누르세요.` + (sel.id === "circle" ? " Ctrl과 함께 누르세요." : sel.global ? " Ctrl과 함께 눌러도 됩니다." : ""); };
+  const HINT = { tool: " 영문자나 숫자 한 글자입니다.", action: " Ctrl이나 Alt와 함께 누르세요(F1~F12는 혼자도 됩니다).", quick: " Ctrl과 함께 눌러도 됩니다.", circle: " Ctrl과 함께 누르세요." };
+  const say = (t) => { note.textContent = t ?? `"${sel.label}"에 쓸 키를 누르세요.` + (HINT[sel.id] ?? HINT[sel.kind]); };
   const paint = () => {
-    list.replaceChildren(...items.map((it) => el("button", { className: "kitem" + (it === sel ? " sel" : ""), tabIndex: -1, onclick: () => { sel = it; armed = 0; paint(); say(); } },
-      el("span", { textContent: it.label }), el("kbd", { textContent: nameOf(it) }))));
+    list.replaceChildren(...Object.keys(GROUP).filter((g) => items.some((it) => it.kind === g)).flatMap((g) => [
+      el("h4", { textContent: GROUP[g] }),
+      el("div", { className: "kitems" }, ...items.filter((it) => it.kind === g).map((it) => el("button", { className: "kitem" + (it === sel ? " sel" : ""), tabIndex: -1, onclick: () => { sel = it; armed = 0; paint(); say(); } },
+        el("span", { textContent: it.label }), el("kbd", { textContent: nameOf(it) })))),
+    ]));
     const mine = new Set(codesOf(sel));
     const used = new Map();
-    for (const it of items) if (it !== sel && it.global === sel.global) used.set(codesOf(it)[0], it.label);
+    for (const it of items) if (it !== sel && it.kind === sel.kind) { const c = codesOf(it)[0]; used.set(c, used.has(c) ? used.get(c) + ", " + it.label : it.label); }
     for (const [code, b] of Object.entries(keyEl)) {
       const mod = codeMod(code);
-      const ok = sel.global ? (mod ? mod !== 8 : codeVk(code)) && code !== "Escape" : /^(Key[A-Z]|Digit\d)$/.test(code);
+      const ok = sel.kind === "tool" ? /^(Key[A-Z]|Digit\d)$/.test(code) : sel.kind === "global" ? (mod ? mod !== 8 : codeVk(code)) && code !== "Escape" : mod !== 8 && code !== "Escape";
       b.className = "k" + (mine.has(code) ? " on" : "") + (used.has(code) && !mine.has(code) ? " used" : "") + (ok ? "" : " off") + (mod && (armed & mod) ? " held" : "");
-      b.title = mine.has(code) ? sel.label : used.get(code) ?? "";
+      b.title = ""; b.dataset.tip = mine.has(code) ? sel.label : used.get(code) ?? ""; if (!b.dataset.tip) delete b.dataset.tip;
     }
   };
   const flash = (code, cls) => { const b = keyEl[code]; if (!b) return; b.classList.remove("hit", "bad"); void b.offsetWidth; b.classList.add(cls); };
-  /** 키 하나를 지금 고른 항목에 넣는다. */
+  const bad = (code, msg) => { flash(code, "bad"); say(msg); };
+  /** 키 하나를 지금 고른 항목에 넣는다. mods: Ctrl 1, Alt 2, Shift 4, Win 8 */
   const assign = (code, mods) => {
     if (code === "Escape") return;
-    if (!sel.global) {
+    if (sel.kind === "tool") {
       const m = /^(?:Key([A-Z])|Digit(\d))$/.exec(code);
-      if (!m || mods) { flash(code, "bad"); return say("도구 단축키는 영문자나 숫자 한 글자만 쓸 수 있습니다."); }
+      if (!m || mods) return bad(code, "도구 단축키는 영문자나 숫자 한 글자만 쓸 수 있습니다.");
       const k = (m[1] ?? m[2]).toLowerCase();
-      const other = items.find((o) => !o.global && o !== sel && S.keys[o.id] === k);
-      if (other) { flash(code, "bad"); return say(`${k.toUpperCase()}는 이미 "${other.label}"에 쓰고 있습니다. 다른 키를 누르세요.`); }
-      S.keys[sel.id] = k; localStorage.setItem("keys", JSON.stringify(S.keys)); applyKeys();
+      const other = items.find((o) => o.kind === "tool" && o !== sel && S.keys[o.id] === k);
+      if (other) return bad(code, `${k.toUpperCase()}는 이미 "${other.label}"에 쓰고 있습니다. 다른 키를 누르세요.`);
+      S.keys[sel.id] = k; localStorage.setItem("keys", JSON.stringify(S.keys));
+    } else if (sel.kind === "action") {
+      if (mods & 8) return bad(code, "Win 키는 쓸 수 없습니다.");
+      const combo = ((mods & 1 ? "C" : "") + (mods & 2 ? "A" : "") + (mods & 4 ? "S" : "")).replace(/.+/, "$&-") + code;
+      if (!(mods & 3) && !/^F\d+$/.test(code)) return bad(code, "메뉴 단축키는 Ctrl이나 Alt와 함께 눌러야 합니다. (F1~F12는 혼자도 됩니다)");
+      if (RESERVED_COMBO.includes(combo)) return bad(code, `${comboName(combo)}는 복사·붙여넣기 같은 기본 기능에 쓰여 바꿀 수 없습니다.`);
+      const otherId = EXTRA_COMBO[combo] ?? Object.keys(S.akeys).find((o) => o !== sel.id && S.akeys[o] === combo);
+      if (otherId && otherId !== sel.id) return bad(code, `${comboName(combo)}는 이미 "${ACTIONS[otherId][0]}"에 쓰고 있습니다. 다른 키를 누르세요.`);
+      S.akeys[sel.id] = combo; localStorage.setItem("akeys", JSON.stringify(S.akeys));
     } else {
       const vk = codeVk(code);
-      if (!vk) { flash(code, "bad"); return say("이 키는 쓸 수 없습니다."); }
+      if (!vk) return bad(code, "이 키는 쓸 수 없습니다.");
       const key = vk | (mods << 16);
-      if (mods & 8) { flash(code, "bad"); return say("Win 키는 쓸 수 없습니다."); }
-      if (sel.id === "circle" && !(mods & 1)) { flash(code, "bad"); return say("화면 어디서나 쓰는 단축키라 Ctrl과 함께 눌러야 합니다. (예: Ctrl + Shift + Space)"); }
-      if (sel.id === "quick" && mods && !(mods & 1)) { flash(code, "bad"); return say("조합해서 쓰려면 Ctrl을 포함해야 합니다. 키 하나만 써도 됩니다."); }
-      const other = items.find((o) => o.global && o !== sel && hot[o.id] === key);
-      if (other) { flash(code, "bad"); return say(`이미 "${other.label}"에 쓰고 있습니다. 다른 키를 누르세요.`); }
+      if (mods & 8) return bad(code, "Win 키는 쓸 수 없습니다.");
+      if (sel.id === "circle" && !(mods & 1)) return bad(code, "화면 어디서나 쓰는 단축키라 Ctrl과 함께 눌러야 합니다. (예: Ctrl + Shift + Space)");
+      if (sel.id === "quick" && mods && !(mods & 1)) return bad(code, "조합해서 쓰려면 Ctrl을 포함해야 합니다. 키 하나만 써도 됩니다.");
+      const other = items.find((o) => o.kind === "global" && o !== sel && hot[o.id] === key);
+      if (other) return bad(code, `이미 "${other.label}"에 쓰고 있습니다. 다른 키를 누르세요.`);
       hot[sel.id] = key; T.core.invoke("set_hotkey", { which: sel.id, key });
     }
-    armed = 0; paint(); flash(code, "hit"); say(`"${sel.label}" → ${nameOf(sel)} 저장했습니다.`);
+    applyKeys(); armed = 0; paint(); flash(code, "hit"); say(`"${sel.label}" → ${nameOf(sel)} 저장했습니다.`);
   };
   board.onclick = (e) => {
     const code = e.target.closest(".k")?.dataset.code; if (!code) return;
     const mod = codeMod(code);
-    if (mod) { if (!sel.global) { flash(code, "bad"); return say("도구 단축키는 영문자나 숫자 한 글자만 쓸 수 있습니다."); } armed ^= mod; paint(); return say("조합 키를 골랐습니다. 이어서 함께 쓸 키를 누르세요."); }
+    if (mod) { if (sel.kind === "tool") return bad(code, "도구 단축키는 영문자나 숫자 한 글자만 쓸 수 있습니다."); armed ^= mod; paint(); return say("조합 키를 골랐습니다. 이어서 함께 쓸 키를 누르세요."); }
     assign(code, armed);
   };
   const down = (e) => {
@@ -925,11 +1075,18 @@ async function keySettings() {
     assign(e.code, (e.ctrlKey ? 1 : 0) | (e.altKey ? 2 : 0) | (e.shiftKey ? 4 : 0) | (e.metaKey ? 8 : 0));
   };
   const up = (e) => { if (e.key !== "Escape") e.preventDefault(); const b = keyEl[e.code]; if (b && !(codeMod(e.code) & armed)) b.classList.remove("held"); };
+  const reset = el("button", { className: "tb", textContent: "처음 값으로", onclick: () => {
+    Object.assign(S.keys, { hand: "v", pen: "p", hl: "h", eraser: "e", text: "t", sign: "g", region: "q" });
+    for (const k of Object.keys(ACTIONS)) S.akeys[k] = ACTIONS[k][1];
+    localStorage.removeItem("keys"); localStorage.removeItem("akeys");
+    if (hot) { hot.circle = 0x20 | (5 << 16); hot.quick = 0x20; T.core.invoke("set_hotkey", { which: "circle", key: hot.circle }).then(() => T.core.invoke("set_hotkey", { which: "quick", key: hot.quick })).catch(() => {}); }
+    applyKeys(); paint(); say("모든 단축키를 처음 값으로 되돌렸습니다.");
+  } });
   window.addEventListener("keydown", down, true); window.addEventListener("keyup", up, true);
   dlg.classList.add("wide");
   T?.core.invoke("hotkeys_pause", { on: true });
   paint(); say();
-  await dialog({ title: "단축키 설정", body: [list, board, note], buttons: [{ label: "닫기", accent: true, value: true }] });
+  await dialog({ title: "단축키 설정", body: [list, board, el("div", { className: "krowend" }, note, reset)], buttons: [{ label: "닫기", accent: true, value: true }] });
   window.removeEventListener("keydown", down, true); window.removeEventListener("keyup", up, true);
   dlg.classList.remove("wide");
   T?.core.invoke("hotkeys_pause", { on: false });
@@ -944,6 +1101,21 @@ let scrollRaf = 0;
 viewer.addEventListener("scroll", () => { scrollRaf ||= requestAnimationFrame(() => { scrollRaf = 0; updateCurrent(); }); });
 window.addEventListener("resize", placeIndicator);
 
+let isFull = false;
+/** 전체 화면을 켜고 끈다(값을 안 주면 반대로). */
+async function setFull(on = !isFull) {
+  isFull = on; document.body.classList.toggle("full", on);
+  try { await T?.window.getCurrentWindow().setFullscreen(on); } catch {}
+  if (!T) { try { on ? await document.documentElement.requestFullscreen() : await document.exitFullscreen(); } catch {} }
+  if (on) toast("전체 화면입니다. Esc를 누르면 돌아갑니다.", 2500);
+}
+/** 메인 화면으로: 빠른 미리보기에서는 뷰어 창으로 열고, 전체 화면에서는 보통 창으로 돌아간다. */
+function toMain() { if (PEEK) editInMain(); else if (isFull) setFull(false); }
+function closeWindow() {
+  if (PEEK) return T?.core.invoke("peek_hide");
+  if (isFull) setFull(false);
+  T?.window.getCurrentWindow().close().catch(() => {});
+}
 function editInMain() { if (T && S.path) T.core.invoke("open_in_main", { path: S.path }); }
 
 function onKey(e) {
@@ -952,18 +1124,23 @@ function onKey(e) {
   const ae = document.activeElement;
   const typing = /^(INPUT|TEXTAREA)$/.test(ae?.tagName) && ae.type !== "range" && !ae.readOnly;
   const k = plainKey(e);
-  if (e.ctrlKey || e.metaKey) {
-    const has = S.kind && S.kind !== "media", paged = S.pages.length > 0;
-    const map = {
-      ",": [!PEEK, keySettings], o: [!PEEK, pickAndOpen], s: [paged && !PEEK, save], f: [has, () => toggleFind(true)], p: [has, printDoc], r: [paged, ocrAll],
-      b: [paged, () => $("btnSide").click()],
-      z: [paged && !typing, () => (e.shiftKey ? redo() : undo())], y: [paged && !typing, redo],
-      "=": [has, () => setZoom(S.zoom * 1.2)], "+": [has, () => setZoom(S.zoom * 1.2)], "-": [has, () => setZoom(S.zoom / 1.2)],
-      0: [has, () => setZoom(fitZoom())], 1: [has, () => setZoom(1)],
-    };
-    if (map[k]) { if (k !== "z" && k !== "y" || !typing) e.preventDefault(); if (map[k][0]) map[k][1](); }
+  const combo = comboOf(e);
+  const act = combo && (EXTRA_COMBO[combo] ?? Object.keys(S.akeys).find((a) => S.akeys[a] === combo));
+  if (act) {
+    const has = S.kind && S.kind !== "media", paged = S.pages.length > 0, edit = act === "undo" || act === "redo";
+    if (edit && typing) return;   // 글자 칸 안에서는 칸의 실행 취소가 먼저
+    e.preventDefault();
+    const run = {
+      keys: [!PEEK, keySettings], open: [!PEEK, pickAndOpen], save: [paged && !PEEK, save], find: [has, () => toggleFind(true)], print: [has, printDoc], ocr: [paged, ocrAll],
+      side: [paged, () => $("btnSide").click()], undo: [paged, undo], redo: [paged, redo],
+      zoomIn: [has, () => setZoom(S.zoom * 1.2)], zoomOut: [has, () => setZoom(S.zoom / 1.2)], fit: [has, () => setZoom(fitZoom())], actual: [has, () => setZoom(1)],
+      full: [!PEEK, () => setFull()], main: [true, toMain], close: [true, closeWindow],
+    }[act];
+    if (run[0]) run[1]();
     return;
   }
+  if (e.ctrlKey || e.metaKey) return;
+  if (k === "escape" && isFull && $("region").hidden && $("find").hidden) return setFull(false);
   if (k === "escape" && !$("region").hidden) return closeRegion();
   if (k === "escape" && !$("find").hidden) return toggleFind(false);
   if (typing || e.altKey) return;

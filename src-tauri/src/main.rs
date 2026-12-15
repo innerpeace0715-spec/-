@@ -227,10 +227,11 @@ fn build_tray(app: &AppHandle, quick_on: bool, auto_on: bool) -> tauri::Result<(
     let open = MenuItem::with_id(app, "open", "미리보기 열기", true, None::<&str>)?;
     let quick = CheckMenuItem::with_id(app, "quick", "탐색기에서 스페이스로 빠른 미리보기", true, quick_on, None::<&str>)?;
     let auto = CheckMenuItem::with_id(app, "auto", "윈도우 시작 시 실행", true, auto_on, None::<&str>)?;
+    let logs = MenuItem::with_id(app, "log", "빠른 미리보기 문제 기록 보기", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "끝내기", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&open, &PredefinedMenuItem::separator(app)?, &quick, &auto, &PredefinedMenuItem::separator(app)?, &quit],
+        &[&open, &PredefinedMenuItem::separator(app)?, &quick, &auto, &logs, &PredefinedMenuItem::separator(app)?, &quit],
     )?;
     let (quick_item, auto_item) = (quick.clone(), auto.clone());
     let mut tray = TrayIconBuilder::with_id("tray")
@@ -253,6 +254,16 @@ fn build_tray(app: &AppHandle, quick_on: bool, auto_on: bool) -> tauri::Result<(
                 let ok = if on { al.enable() } else { al.disable() }.is_ok();
                 if !ok {
                     let _ = auto_item.set_checked(al.is_enabled().unwrap_or(false));
+                }
+            }
+            "log" => {
+                #[cfg(windows)]
+                {
+                    let path = quick::log_path();
+                    if !path.exists() {
+                        let _ = std::fs::write(&path, "아직 기록이 없습니다.\r\n");
+                    }
+                    let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
                 }
             }
             // 뷰어 창이 떠 있으면 저장하지 않은 표시가 있는지 화면 쪽에서 확인하고 끝낸다.

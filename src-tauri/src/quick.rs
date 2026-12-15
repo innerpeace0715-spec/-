@@ -24,7 +24,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Children, UIA_ComboBoxControlTypeId, UIA_NamePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
     UIA_ListItemControlTypeId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -33,7 +33,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{
     IFolderView, IShellBrowser, IShellItemArray, IShellWindows, ShellWindows, SID_STopLevelBrowser, SIGDN_FILESYSPATH,
-    SIGDN_NORMALDISPLAY, SVGIO_ALLVIEW, SVGIO_SELECTION,
+    SIGDN_NORMALDISPLAY, SVGIO_ALLVIEW, SVGIO_FLAG_VIEWORDER, SVGIO_SELECTION, _SVGIO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, FindWindowExW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
@@ -58,7 +58,8 @@ static NAV_POS: AtomicI64 = AtomicI64::new(i64::MIN);
 static TX: OnceLock<Mutex<Sender<Msg>>> = OnceLock::new();
 
 enum Msg {
-    Toggle(isize),
+    /// (탐색기 창, 누른 키) 보여 줄 파일이 없으면 키를 원래 받을 곳에 돌려준다.
+    Toggle(isize, u32),
     /// 초점이 입력 칸일 수도 있는 곳에 있을 때: 확인해 보고 입력 칸이면 키를 돌려준다. (창, 키, Esc인가)
     Maybe(isize, u32, bool),
     Refresh,
@@ -106,9 +107,17 @@ pub fn start(app: AppHandle, enabled: bool, quick: u32, circle: u32) {
     // 저수준 키보드 훅은 메시지 루프가 도는 스레드에 걸어야 한다.
     std::thread::spawn(|| unsafe {
         let module = GetModuleHandleW(None).ok().map(|m| m.into());
-        if SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), module, 0).is_err() {
-            send(Msg::Log("키보드 훅을 걸지 못했습니다".into()));
-            return;
+        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), module, 0) {
+            Ok(_) => send(Msg::Log(format!(
+                "시작 {}: 키보드 훅 준비됨 (빠른 미리보기 {}, 키 {:#x})",
+                env!("CARGO_PKG_VERSION"),
+                if ENABLED.load(Ordering::Relaxed) { "켬" } else { "끔" },
+                QUICK_KEY.load(Ordering::Relaxed)
+            ))),
+            Err(e) => {
+                send(Msg::Log(format!("키보드 훅을 걸지 못했습니다: {e}")));
+                return;
+            }
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -207,17 +216,12 @@ fn explorer_ready(log: bool) -> Ready {
         if in_file_list(gi.hwndFocus) {
             return Ready::Yes(fg);
         }
-        if VISIBLE.load(Ordering::Relaxed) || cursor_over_list(fg) {
-            // 초점이 없거나 폴더 나무처럼 글자를 넣지 않는 곳이면 바로 받는다.
-            if focus_class.is_empty() || focus_class == "SysTreeView32" {
-                return Ready::Yes(fg);
-            }
-            return Ready::Maybe(fg);
-        }
+        // 초점이 목록 밖(도구 모음·폴더 나무·새 방식 영역)에 있거나 알 수 없을 때도 일단 받아서,
+        // 뒤에서 입력 칸인지 확인한다. 입력 칸이거나 보여 줄 파일이 없으면 키를 그대로 돌려준다.
         if log {
-            send(Msg::Log(format!("단축키 통과: 초점={focus_class}")));
+            send(Msg::Log(format!("초점이 목록 밖: {focus_class}")));
         }
-        Ready::No
+        Ready::Maybe(fg)
     }
 }
 
@@ -283,7 +287,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                         match explorer_ready(!esc) {
                             Ready::Yes(fg) => {
                                 hold();
-                                send(if esc { Msg::Close } else { Msg::Toggle(fg.0 as isize) });
+                                send(if esc { Msg::Close } else { Msg::Toggle(fg.0 as isize, vk) });
                                 return LRESULT(1);
                             }
                             Ready::Maybe(fg) => {
@@ -334,12 +338,12 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                 continue;
             }
             Msg::Maybe(_, _, true) => Msg::Close,
-            Msg::Maybe(fg, _, false) => Msg::Toggle(fg),
+            Msg::Maybe(fg, vk, false) => Msg::Toggle(fg, vk),
             m => m,
         };
         match msg {
             Msg::Maybe(..) => {}
-            Msg::Toggle(fg) => {
+            Msg::Toggle(fg, vk) => {
                 if VISIBLE.load(Ordering::SeqCst) {
                     hide(&app);
                     shown = None;
@@ -360,13 +364,17 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                 } else {
                     None
                 };
-                match hovered.or_else(|| selected.clone()) {
+                match hovered.clone().or_else(|| selected.clone()) {
                     Some(path) => {
+                        log(&format!("미리보기 표시 ({})", if hovered.is_some() { "커서 아래 파일" } else { "고른 파일" }));
                         show(&app, &path);
                         shown = Some(path);
                         last_sel = selected;
                     }
-                    None => log("고른 파일도 커서 아래 파일도 없습니다"),
+                    None => {
+                        log("고른 파일도 커서 아래 파일도 없어 키를 돌려줍니다");
+                        replay_key(vk);
+                    }
                 }
             }
             Msg::Refresh => {
@@ -406,6 +414,10 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
             Msg::Log(s) => log(&s),
         }
     }
+}
+
+pub fn log_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("miribogi-quick.log")
 }
 
 /// 문제가 생겼을 때 원인을 찾기 위한 짧은 기록(%TEMP%\miribogi-quick.log). 누른 글자는 기록하지 않는다.
@@ -474,9 +486,11 @@ fn hovered_path(fg: HWND, selected: Option<&str>) -> windows::core::Result<Optio
         let walker = uia.ControlViewWalker()?;
         let mut el = uia.ElementFromPoint(cursor())?;
         let mut name = None;
+        let mut hovered: Option<IUIAutomationElement> = None;
         for _ in 0..8 {
             if el.CurrentControlType()? == UIA_ListItemControlTypeId {
                 name = Some(el.CurrentName()?.to_string());
+                hovered = Some(el.clone());
                 break;
             }
             match walker.GetParentElement(&el) {
@@ -486,7 +500,8 @@ fn hovered_path(fg: HWND, selected: Option<&str>) -> windows::core::Result<Optio
         }
         let Some(name) = name.filter(|n| !n.is_empty()) else { return Ok(None) };
         let Some(folder) = folder_view(fg)? else { return Ok(None) };
-        let items: IShellItemArray = folder.Items(SVGIO_ALLVIEW)?;
+        // 화면에 보이는 순서대로 받는다(이름이 같은 파일을 화면 순서로 가려내기 위해).
+        let items: IShellItemArray = folder.Items(_SVGIO(SVGIO_ALLVIEW.0 | SVGIO_FLAG_VIEWORDER.0))?;
         let count = items.GetCount()?.min(20_000);
         let mut found: Vec<String> = Vec::new();
         for i in 0..count {
@@ -517,12 +532,40 @@ fn hovered_path(fg: HWND, selected: Option<&str>) -> windows::core::Result<Optio
                 }
             }
         }
-        if let Some(sel) = selected {
-            if found.iter().any(|f| f == sel) {
-                return Ok(Some(sel.to_string()));
+        if found.len() > 1 {
+            // 확장자를 숨긴 보기처럼 이름이 같은 파일이 여럿일 때: 화면의 같은 이름 항목들 가운데
+            // 커서 아래 항목이 몇 번째인지 세어, 같은 순서의 파일을 고른다.
+            if let Some(k) = hovered.as_ref().and_then(|h| same_name_index(&uia, h, &name, found.len())) {
+                return Ok(Some(found.swap_remove(k)));
+            }
+            log(&format!("이름이 같은 파일 {}개를 화면 순서로 가려내지 못했습니다", found.len()));
+            if let Some(sel) = selected {
+                if found.iter().any(|f| f == sel) {
+                    return Ok(Some(sel.to_string()));
+                }
             }
         }
         Ok(found.into_iter().next())
+    }
+}
+
+/// 화면 목록에서 이름이 같은 항목들 가운데 `hovered`가 몇 번째인지. 항목 수가 `expect`와 다르면(일부가 화면 밖 등) 알 수 없다.
+fn same_name_index(uia: &IUIAutomation, hovered: &IUIAutomationElement, name: &str, expect: usize) -> Option<usize> {
+    unsafe {
+        let parent = uia.ControlViewWalker().ok()?.GetParentElement(hovered).ok()?;
+        let cond = uia.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(name)).ok()?;
+        let all = parent.FindAll(TreeScope_Children, &cond).ok()?;
+        let mut same = Vec::new();
+        for i in 0..all.Length().ok()? {
+            let e = all.GetElement(i).ok()?;
+            if e.CurrentControlType().ok()? == UIA_ListItemControlTypeId {
+                same.push(e);
+            }
+        }
+        if same.len() != expect {
+            return None;
+        }
+        same.iter().position(|e| uia.CompareElements(e, hovered).map(|b| b.as_bool()).unwrap_or(false))
     }
 }
 
@@ -620,7 +663,10 @@ fn peek_window(app: &AppHandle) -> Option<WebviewWindow> {
 fn show(app: &AppHandle, path: &str) {
     *crate::PEEK_PATH.lock().unwrap() = Some(path.to_string());
     let existed = app.get_webview_window("peek").is_some();
-    let Some(win) = peek_window(app) else { return };
+    let Some(win) = peek_window(app) else {
+        log("미리보기 창이 없어 표시하지 못했습니다");
+        return;
+    };
     // 이미 떠 있던 창에는 바로 알리고, 방금 만든 창은 화면 쪽이 준비되면 peek_path로 가져간다.
     if existed {
         let _ = win.emit("peek-open", path);
