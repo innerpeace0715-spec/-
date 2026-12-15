@@ -2,7 +2,7 @@
 const loaded = {};
 const lib = (src) => (loaded[src] ??= new Promise((res, rej) => {
   const s = document.createElement("script");
-  s.src = src; s.onload = res; s.onerror = () => rej(new Error(`${src} 불러오기 실패`));
+  s.src = src; s.onload = res; s.onerror = () => rej(new Error(`${src}을(를) 불러올 수 없습니다.`));
   document.head.append(s);
 }));
 const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
@@ -44,7 +44,7 @@ export async function toHtml(bytes, ext) {
   if (ext === "docx") {
     await lib("vendor/mammoth.min.js");
     const r = await window.mammoth.convertToHtml({ arrayBuffer: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
-    return { html: r.value, note: "워드가 없어 간이 보기로 열었습니다. 배치가 원본과 다를 수 있습니다." };
+    return { html: r.value, note: "Word가 설치되어 있지 않아 제한된 보기로 표시됩니다. 레이아웃이 원본과 다를 수 있습니다." };
   }
   if (ext === "xlsx" || ext === "xls") {
     await lib("vendor/xlsx.min.js");
@@ -53,27 +53,27 @@ export async function toHtml(bytes, ext) {
       const table = window.XLSX.utils.sheet_to_html(wb.Sheets[name]).match(/<table[\s\S]*<\/table>/)?.[0] ?? "";
       return `<h2>${esc(name)}</h2>${table}`;
     }).join("");
-    return { html, note: "엑셀이 없어 간이 보기로 열었습니다. 서식과 차트는 표시되지 않습니다." };
+    return { html, note: "Excel이 설치되어 있지 않아 제한된 보기로 표시됩니다. 서식과 차트는 표시되지 않습니다." };
   }
   if (ext === "pptx") {
     const zip = await zipEntries(bytes);
     const slides = [...zip.keys()].filter((k) => /^ppt\/slides\/slide\d+\.xml$/.test(k)).sort(byNumber);
-    if (!slides.length) throw new Error("슬라이드를 찾지 못했습니다");
+    if (!slides.length) throw new Error("슬라이드를 찾을 수 없습니다.");
     const html = slides.map((k, i) => {
       const ps = paragraphs(entryText(zip.get(k)), "a:p", "a:t");
-      return `<section class="slide"><h2>슬라이드 ${i + 1}</h2>${ps.map((t) => `<p>${esc(t)}</p>`).join("") || "<p class='dim'>(글자 없음)</p>"}</section>`;
+      return `<section class="slide"><h2>슬라이드 ${i + 1}</h2>${ps.map((t) => `<p>${esc(t)}</p>`).join("") || "<p class='dim'>(텍스트 없음)</p>"}</section>`;
     }).join("");
-    return { html, note: "파워포인트가 없어 슬라이드의 글자만 표시합니다." };
+    return { html, note: "PowerPoint가 설치되어 있지 않아 텍스트만 표시됩니다." };
   }
   if (ext === "hwpx") {
     const zip = await zipEntries(bytes);
     const secs = [...zip.keys()].filter((k) => /^Contents\/section\d+\.xml$/i.test(k)).sort(byNumber);
-    if (!secs.length) throw new Error("본문을 찾지 못했습니다");
+    if (!secs.length) throw new Error("본문을 찾을 수 없습니다.");
     const html = secs.flatMap((k) => paragraphs(entryText(zip.get(k)), "hp:p", "hp:t")).map((t) => `<p>${esc(t)}</p>`).join("");
-    return { html, note: "HWPX는 글자만 표시합니다. 표와 그림은 나오지 않습니다." };
+    return { html, note: "HWPX 문서는 텍스트만 표시됩니다." };
   }
   if (ext === "hwp") {
-    const note = "한글 문서는 내장 뷰어로 표시합니다. 일부 서식은 원본과 다를 수 있습니다.";
+    const note = "일부 서식이 원본과 다를 수 있습니다.";
     const box = document.createElement("div");
     box.style.cssText = "position:fixed;left:-99999px;top:0;width:1000px";
     document.body.append(box);
@@ -87,9 +87,9 @@ export async function toHtml(bytes, ext) {
     // 내장 뷰어가 못 읽는 문서(옛 판, 배포용 등): 파일에 들어 있는 미리보기 글자라도 보여 준다.
     const zip = await zipEntries(bytes);
     const prv = [...zip.entries()].find(([k]) => /(^|\/)PrvText$/.test(k))?.[1];
-    if (!prv?.content?.length) throw new Error("이 한글 문서는 읽을 수 없습니다");
+    if (!prv?.content?.length) throw new Error("이 한글 문서를 열 수 없습니다.");
     const text = new TextDecoder("utf-16le").decode(prv.content instanceof Uint8Array ? prv.content : new Uint8Array(prv.content));
-    return { html: `<pre>${esc(text)}</pre>`, note: "이 한글 문서는 앞부분의 글자만 표시합니다(문서에 저장된 미리보기 글)." };
+    return { html: `<pre>${esc(text)}</pre>`, note: "이 문서는 앞부분의 텍스트만 표시됩니다." };
   }
   if (TEXT_EXT.includes(ext)) return { html: `<pre>${esc(decodeText(bytes))}</pre>` };
   throw new Error("지원하지 않는 파일입니다");

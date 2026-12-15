@@ -49,7 +49,7 @@ pub fn to_pdf(path: &str, slot: usize) -> Result<String, String> {
         .to_ascii_lowercase();
     // 인터넷에서 받은 문서(영역 표시가 붙은 파일)는 오피스로 열지 않는다. 화면 쪽의 내장 간이 보기가 대신 쓰인다.
     if std::fs::metadata(format!("{path}:Zone.Identifier")).is_ok() {
-        return Err("인터넷에서 받은 문서라 오피스로 열지 않았습니다".into());
+        return Err("인터넷에서 받은 문서".into());
     }
     // AutomationSecurity 3 = 매크로를 묻지 않고 모두 끔. 문서는 읽기 전용으로 열고,
     // 암호 문서는 보이지 않는 암호 창에서 멈추지 않도록 틀린 암호를 줘서 바로 실패하게 한다.
@@ -86,7 +86,7 @@ try {
     };
     let app_idx = match proc_name { "WINWORD" => 0, "EXCEL" => 1, _ => 2 };
     if MISSING[app_idx].load(Ordering::Relaxed) {
-        return Err("오피스가 설치되어 있지 않습니다".into());
+        return Err("Office가 설치되어 있지 않음".into());
     }
     let script = format!(
         r#"$ErrorActionPreference='Stop'
@@ -121,7 +121,7 @@ function Note-Pid {{
         return Err("다른 문서를 여는 중이라 건너뛰었습니다".into());
     }
     if MISSING[app_idx].load(Ordering::Relaxed) {
-        return Err("오피스가 설치되어 있지 않습니다".into());
+        return Err("Office가 설치되어 있지 않음".into());
     }
     let tmp = dir.join(format!("{key}.part.pdf"));
     let pid_file = dir.join(format!("{key}.pid"));
@@ -152,7 +152,7 @@ function Note-Pid {{
                 if st.code() == Some(3) {
                     MISSING[app_idx].store(true, Ordering::Relaxed);
                 }
-                break Err("오피스로 변환하지 못했습니다".to_string());
+                break Err("변환 실패".to_string());
             }
             None if start.elapsed() > Duration::from_secs(60) => {
                 let _ = child.kill();
@@ -165,7 +165,7 @@ function Note-Pid {{
                             .status();
                     }
                 }
-                break Err("변환 시간이 너무 오래 걸립니다".to_string());
+                break Err("변환 시간 초과".to_string());
             }
             None => std::thread::sleep(Duration::from_millis(120)),
         }

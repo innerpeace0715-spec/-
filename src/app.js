@@ -29,13 +29,13 @@ const S = {
   hits: [], hitIdx: -1, findToken: 0, docToken: 0,
   keys: { hand: "v", pen: "p", hl: "h", eraser: "e", text: "t", sign: "g", region: "q" },
 };
-const TOOL_LABEL = { hand: "선택(글자 고르기·복사)", pen: "펜", hl: "형광펜", eraser: "지우개", text: "글자 넣기", sign: "서명", region: "서클 투 서치" };
+const TOOL_LABEL = { hand: "선택", pen: "펜", hl: "형광펜", eraser: "지우개", text: "텍스트", sign: "서명", region: "서클 투 서치" };
 /* 메뉴 단축키. 값은 "C-KeyS"처럼 조합 키(C=Ctrl, A=Alt, S=Shift) + 키 코드. */
 const ACTIONS = {
-  open: ["열기", "C-KeyO"], save: ["저장", "C-KeyS"], find: ["찾기", "C-KeyF"], print: ["인쇄", "C-KeyP"], ocr: ["글자 인식", "C-KeyR"],
-  side: ["축소판", "C-KeyB"], undo: ["실행 취소", "C-KeyZ"], redo: ["다시 실행", "C-KeyY"],
-  zoomIn: ["확대", "C-Equal"], zoomOut: ["축소", "C-Minus"], fit: ["너비에 맞춤", "C-Digit0"], actual: ["실제 크기", "C-Digit1"],
-  full: ["전체 화면", "F11"], main: ["메인 화면으로", "C-KeyM"], close: ["창 닫기", "C-KeyW"], keys: ["단축키 설정", "C-Comma"],
+  open: ["열기", "C-KeyO"], save: ["저장", "C-KeyS"], find: ["찾기", "C-KeyF"], print: ["인쇄", "C-KeyP"], ocr: ["텍스트 인식", "C-KeyR"],
+  side: ["사이드바", "C-KeyB"], undo: ["실행 취소", "C-KeyZ"], redo: ["다시 실행", "C-KeyY"],
+  zoomIn: ["확대", "C-Equal"], zoomOut: ["축소", "C-Minus"], fit: ["너비 맞춤", "C-Digit0"], actual: ["실제 크기", "C-Digit1"],
+  full: ["전체 화면", "F11"], main: ["메인 창으로 전환", "C-KeyM"], close: ["창 닫기", "C-KeyW"], keys: ["단축키", "C-Comma"],
 };
 const EXTRA_COMBO = { "CS-KeyZ": "redo", "C-NumpadAdd": "zoomIn", "CS-Equal": "zoomIn", "C-NumpadSubtract": "zoomOut" };
 const RESERVED_COMBO = ["C-KeyC", "C-KeyV", "C-KeyX", "C-KeyA", "F5", "A-F4"];
@@ -84,7 +84,7 @@ function dialog({ title, body = [], buttons }) {
 
 async function confirmDiscard() {
   if (!S.dirty || PEEK) return true;
-  const msg = "저장하지 않은 표시가 있습니다. 버리고 계속할까요?";
+  const msg = "저장하지 않은 변경 사항이 있습니다. 저장하지 않고 계속하시겠습니까?";
   if (T) return await T.dialog.ask(msg, { title: "미리보기", kind: "warning" });
   return confirm(msg);
 }
@@ -97,14 +97,14 @@ function setDirty(v) {
 }
 
 function openExternal(url) {
-  if (T?.opener) T.opener.openUrl(url).catch((e) => toast(`브라우저를 열지 못했습니다: ${e}`));
+  if (T?.opener) T.opener.openUrl(url).catch((e) => toast(`브라우저를 열 수 없습니다. (${e})`));
   else window.open(url, "_blank", "noopener");
 }
 
 // ───────────────────────── 열기 ─────────────────────────
 async function pickAndOpen() {
   if (!T) return $("filePick").click();
-  const path = await T.dialog.open({ multiple: false, filters: [{ name: "문서·이미지·동영상", extensions: ALL_EXT }] });
+  const path = await T.dialog.open({ multiple: false, filters: [{ name: "지원하는 파일", extensions: ALL_EXT }] });
   if (path) await openPath(path);
 }
 
@@ -121,7 +121,7 @@ async function openPath(path) {
   const name = baseName(path), ext = extOf(name);
   try {
     // 미리보기 창은 아는 형식만 읽는다(큰 압축 파일·실행 파일을 통째로 읽지 않게).
-    if (PEEK && !ALL_EXT.includes(ext)) return showInfo(name, "미리 볼 수 없는 형식입니다");
+    if (PEEK && !ALL_EXT.includes(ext)) return showInfo(name, "미리 볼 수 없는 파일 형식입니다.");
     const cap = (TEXT_EXT.includes(ext) ? 8 : PEEK ? 400 : 1500) * MB;
     if (MEDIA_EXT.includes(ext)) {
       openMedia(T.core.convertFileSrc(path), name, path);
@@ -134,7 +134,7 @@ async function openPath(path) {
         let r = await Promise.race([conv, new Promise((res) => setTimeout(() => res(null), quick ? 150 : 2 ** 30))]);
         fresh(seq);
         if (!r) {
-          await openHtml(await readPath(path, cap), ext, name, path, seq, "먼저 간이 보기로 열었습니다. 원본 배치로 바꾸는 중…", 0);
+          await openHtml(await readPath(path, cap), ext, name, path, seq, "원본 레이아웃을 불러오는 중…", 0);
           done = true;
           r = await conv;
           fresh(seq);
@@ -145,26 +145,26 @@ async function openPath(path) {
           done = true;
         } else {
           why = r.err;
-          if (!quick) throw new Error(/인터넷/.test(why) ? why : `이 형식은 Microsoft Office가 있어야 열 수 있습니다 (${why})`);
-          if (done && !PEEK) toast(/인터넷/.test(why) ? "인터넷에서 받은 문서라 안전한 간이 보기로 보여 줍니다." : "오피스로 바꾸지 못해 간이 보기로 보여 줍니다. 배치가 원본과 다를 수 있습니다.", 5000);
+          if (!quick) throw new Error(/인터넷/.test(why) ? why : `이 파일을 열려면 Microsoft Office가 필요합니다. (${why})`);
+          if (done && !PEEK) toast(/인터넷/.test(why) ? "인터넷에서 받은 문서는 제한된 보기로 표시됩니다." : "제한된 보기로 표시됩니다. 레이아웃이 원본과 다를 수 있습니다.", 5000);
           else if (done) $("toast").hidden = true;
         }
       }
       if (!done) {
         const bytes = await readPath(path, cap);
         fresh(seq);
-        if (HTML_EXT.includes(ext)) await openHtml(bytes, ext, name, path, seq, /인터넷/.test(why) ? "인터넷에서 받은 문서라 안전한 간이 보기로 열었습니다. 배치가 원본과 다를 수 있습니다." : null);
+        if (HTML_EXT.includes(ext)) await openHtml(bytes, ext, name, path, seq, /인터넷/.test(why) ? "인터넷에서 받은 문서는 제한된 보기로 표시됩니다. 레이아웃이 원본과 다를 수 있습니다." : null);
         else await openBytes(bytes, name, path, seq);
       }
     }
     if (/miribogi-screen\.bmp$/i.test(path)) { fresh(seq); await startScreenSearch(seq); return; }
-    if ($("toast").textContent === "문서를 여는 중…") $("toast").hidden = true;
+    if ($("toast").textContent === "여는 중…") $("toast").hidden = true;
     if (!PEEK) remember(path);
   } catch (e) {
     if (e instanceof Stale) return;
     $("toast").hidden = true;
-    if (PEEK) showInfo(name, `미리 볼 수 없습니다: ${e?.message ?? e}`);
-    else toast(`열지 못했습니다: ${e?.message ?? e}`);
+    if (PEEK) showInfo(name, `미리 볼 수 없습니다. (${e?.message ?? e})`);
+    else toast(`파일을 열 수 없습니다. (${e?.message ?? e})`);
   }
 }
 
@@ -177,7 +177,7 @@ async function openFileObject(file) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (HTML_EXT.includes(ext)) await openHtml(bytes, ext, file.name, null, seq);
     else await openBytes(bytes, file.name, null, seq);
-  } catch (e) { if (!(e instanceof Stale)) toast(`열지 못했습니다: ${e?.message ?? e}`); }
+  } catch (e) { if (!(e instanceof Stale)) toast(`파일을 열 수 없습니다. (${e?.message ?? e})`); }
 }
 
 /** 열려 있던 문서를 치우고 새 문서의 공통 상태를 잡는다. */
@@ -190,7 +190,7 @@ function resetDoc(kind, name, path) {
   frame.removeAttribute("srcdoc");
   video.pause(); video.removeAttribute("src"); video.load();
   S.findToken++; S.docToken++;
-  if (ocrRun) { ocrRun = null; $("btnOcr").classList.remove("busy"); if (/^글자 인식/.test($("toast").textContent)) $("toast").hidden = true; }
+  if (ocrRun) { ocrRun = null; $("btnOcr").classList.remove("busy"); if (/^텍스트 인식/.test($("toast").textContent)) $("toast").hidden = true; }
   if (screenSide !== null) { document.body.classList.toggle("noside", screenSide); screenSide = null; }
   Object.assign(S, { kind, doc: null, bytes: null, name, path, locked: false, pages: [], undo: [], redo: [], hits: [], hitIdx: -1, current: 0, zoom: 1 });
   document.body.dataset.kind = kind ?? "";
@@ -205,7 +205,7 @@ function resetDoc(kind, name, path) {
 /** 화면을 찍은 그림이 열렸을 때: 창을 키우고 바로 서클 투 서치를 시작한다. */
 let screenSide = null;   // 화면 검색 전의 축소판 숨김 상태(다음 문서를 열 때 되돌린다)
 async function startScreenSearch(seq) {
-  S.name = "화면에서 찾기"; S.path = null; $("docName").textContent = S.name; setDirty(false);
+  S.name = "화면 검색"; S.path = null; $("docName").textContent = S.name; setDirty(false);
   screenSide = document.body.classList.contains("noside");
   document.body.classList.add("noside");
   try { await T.window.getCurrentWindow().maximize(); } catch {}
@@ -214,7 +214,7 @@ async function startScreenSearch(seq) {
   if (seq !== openSeq || !p) return;
   setZoom(Math.min(fitZoom(), (viewer.clientHeight - 84 - 28) / (p.h * BASE)));
   await setTool("region");
-  toast("찾고 싶은 곳에 동그라미를 그리세요", 5000);
+  toast("검색할 부분을 동그라미로 표시하세요.", 5000);
 }
 
 function showInfo(name, msg) {
@@ -226,8 +226,8 @@ function showInfo(name, msg) {
 function askPassword(wrong) {
   const input = el("input", { type: "password", autocomplete: "off" });
   return dialog({
-    title: "암호가 걸린 PDF",
-    body: [el("span", { textContent: wrong ? "암호가 맞지 않습니다. 다시 입력하세요." : "이 문서를 열려면 암호를 입력하세요." }), input],
+    title: "암호로 보호된 PDF",
+    body: [el("span", { textContent: wrong ? "암호가 올바르지 않습니다. 다시 입력하세요." : "문서를 열려면 암호를 입력하세요." }), input],
     buttons: [{ label: "열기", accent: true, value: () => input.value }, { label: "취소", value: null }],
   });
 }
@@ -251,14 +251,14 @@ async function openBytes(bytes, name, path = null, seq = ++openSeq) {
       });
     };
     try { doc = await task.promise; }
-    catch { throw new Error(cancelled ? (PEEK ? "암호가 걸린 PDF입니다. 편집(Enter)으로 열어 암호를 입력하세요" : "암호 입력을 취소했습니다") : "PDF를 읽을 수 없습니다"); }
+    catch { throw new Error(cancelled ? (PEEK ? "암호로 보호된 PDF입니다. 편집(Enter)을 눌러 암호를 입력하세요." : "암호를 입력하지 않아 열 수 없습니다.") : "PDF를 열 수 없습니다."); }
     // 첫 쪽만 읽고 바로 보여 준다. 나머지 쪽은 첫 쪽 크기로 자리를 잡아 두고 필요할 때 읽는다(ensurePage).
     const first = await doc.getPage(1), vp = first.getViewport({ scale: 1 });
     for (let i = 0; i < doc.numPages; i++) pages.push({ pdfPage: i ? null : first, vp: i ? null : vp, w: vp.width, h: vp.height });
   } else {
     let bitmap;
     try { bitmap = await createImageBitmap(new Blob([bytes])); }
-    catch { throw new Error("지원하지 않는 파일입니다"); }
+    catch { throw new Error("지원하지 않는 파일 형식입니다."); }
     pages.push({ bitmap, w: bitmap.width / BASE, h: bitmap.height / BASE });
   }
   if (seq !== openSeq) { doc?.destroy(); throw new Stale(); }
@@ -485,7 +485,7 @@ function updateCurrent() {
   const th = S.pages[cur].thumb;
   th.classList.add("on");
   if (side.offsetParent) th.scrollIntoView({ block: "nearest" });
-  $("pageInfo").textContent = S.kind === "pdf" ? `${cur + 1} / ${S.pages.length}쪽` : `${S.pages[0].bitmap.width} × ${S.pages[0].bitmap.height}`;
+  $("pageInfo").textContent = S.kind === "pdf" ? `${cur + 1} / ${S.pages.length}` : `${S.pages[0].bitmap.width} × ${S.pages[0].bitmap.height}`;
 }
 
 // ───────────────────────── 표시(주석) ─────────────────────────
@@ -684,7 +684,7 @@ function endDrag() {
     const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]), m = 3 / scale();
     const x = clamp(Math.min(...xs) - m, 0, d.p.w), y = clamp(Math.min(...ys) - m, 0, d.p.h);
     const r = { x, y, w: clamp(Math.max(...xs) + m, 0, d.p.w) - x, h: clamp(Math.max(...ys) + m, 0, d.p.h) - y };
-    if (r.w * scale() < 10 || r.h * scale() < 10) { drawOverlay(d.p); toast("찾을 곳을 동그라미로 둘러 그리세요"); }
+    if (r.w * scale() < 10 || r.h * scale() < 10) { drawOverlay(d.p); toast("검색할 부분을 동그라미로 표시하세요."); }
     else { d.p.rect = r; readRegion(d.p); }
   }
 }
@@ -821,9 +821,9 @@ async function drawSignature() {
   const clear = el("button", { className: "tb", textContent: "지우기", onclick: () => { strokes = []; redraw(); } });
   clear.style.alignSelf = "flex-start";
   const ok = await dialog({
-    title: "서명 그리기",
-    body: [el("span", { textContent: "아래 칸에 서명하세요. 이 PC에만 저장되며 다음에도 다시 쓸 수 있습니다." }), pad, clear],
-    buttons: [{ label: "사용", accent: true, value: true }, { label: "취소", value: null }],
+    title: "서명 만들기",
+    body: [el("span", { textContent: "아래에 서명을 그리세요. 서명은 이 PC에만 저장됩니다." }), pad, clear],
+    buttons: [{ label: "완료", accent: true, value: true }, { label: "취소", value: null }],
   });
   if (!ok || !strokes.length) return null;
   const all = strokes.flat();
@@ -863,13 +863,13 @@ async function setTool(tool) {
   $("eraseMode").hidden = !er; $("colors").hidden = er;
   $("colors").style.visibility = c && !er ? "visible" : "hidden";
   $("width").style.visibility = c && (!er || c.mode === "pixel") ? "visible" : "hidden";
-  $("width").title = er ? "지우개 크기" : "굵기";
+  $("width").title = er ? "크기" : "두께";
   if (c) {
     $("width").value = c.width;
     for (const sw of $("colors").children) sw.classList.toggle("on", sw.dataset.c === c.color);
     for (const b of $("eraseMode").children) b.classList.toggle("on", b.dataset.m === c.mode);
   }
-  if (tool === "sign") toast("서명을 넣을 곳을 누르세요");
+  if (tool === "sign") toast("서명을 넣을 위치를 클릭하세요.");
 }
 for (const color of COLORS) {
   const b = el("button", { className: "sw", title: COLOR_NAME[color] ?? color, onclick: () => { const c = S.cfg[S.tool]; if (c) { c.color = color; setTool(S.tool); } } });
@@ -931,7 +931,7 @@ function applyKeys() {
   }
   for (const b of document.querySelectorAll("#tools [data-tool]")) {
     const t = b.dataset.tool;
-    b.title = `${TOOL_LABEL[t].replace(/\(.*\)/, "")} (${S.keys[t].toUpperCase()})` + ({ hand: ": 글자를 끌어 고르고 Ctrl+C로 복사", eraser: ": 획 또는 픽셀 단위로 지우기", sign: ": 한 번 더 누르면 다시 그리기", region: ": 동그라미로 둘러 그린 곳의 글자를 읽고 검색" }[t] ?? "");
+    b.title = `${TOOL_LABEL[t].replace(/\(.*\)/, "")} (${S.keys[t].toUpperCase()})` + ({ hand: ": 텍스트를 드래그해 선택", sign: ": 다시 누르면 새로 만들기", region: ": 동그라미로 표시한 부분 검색" }[t] ?? "");
   }
 }
 /** 전역 단축키 값(가상 키 코드 | 조합 키 << 16)을 읽기 좋은 이름으로. */
@@ -991,9 +991,9 @@ async function keySettings() {
   const items = [
     ...Object.keys(S.keys).map((id) => ({ id, label: TOOL_LABEL[id].replace(/\(.*\)/, ""), kind: "tool" })),
     ...Object.keys(ACTIONS).map((id) => ({ id, label: ACTIONS[id][0], kind: "action" })),
-    ...(hot ? [{ id: "quick", label: "빠른 미리보기", kind: "global" }, { id: "circle", label: "화면 서클 투 서치", kind: "global" }] : []),
+    ...(hot ? [{ id: "quick", label: "빠른 미리보기", kind: "global" }, { id: "circle", label: "화면에서 서클 투 서치", kind: "global" }] : []),
   ];
-  const GROUP = { tool: "도구", action: "메뉴", global: "어디서나" };
+  const GROUP = { tool: "도구", action: "메뉴", global: "전체" };
   let sel = items[0], armed = 0;   // armed: 자판 그림에서 눌러 둔 조합 키
   const note = el("span", { className: "knote" });
   const list = el("div", { className: "kgroups" });
@@ -1010,8 +1010,8 @@ async function keySettings() {
     const c = S.akeys[it.id], [m, code] = c.includes("-") ? c.split("-") : ["", c];
     return [code, ...modCodes((m.includes("C") ? 1 : 0) | (m.includes("A") ? 2 : 0) | (m.includes("S") ? 4 : 0))];
   };
-  const HINT = { tool: " 영문자나 숫자 한 글자입니다.", action: " Ctrl이나 Alt와 함께 누르세요(F1~F12는 혼자도 됩니다).", quick: " Ctrl과 함께 눌러도 됩니다.", circle: " Ctrl과 함께 누르세요." };
-  const say = (t) => { note.textContent = t ?? `"${sel.label}"에 쓸 키를 누르세요.` + (HINT[sel.id] ?? HINT[sel.kind]); };
+  const HINT = { tool: " 영문자 또는 숫자 한 개만 쓸 수 있습니다.", action: " Ctrl 또는 Alt와 함께 누르세요.", quick: "", circle: " Ctrl과 함께 누르세요." };
+  const say = (t) => { note.textContent = t ?? `‘${sel.label}’에 사용할 키를 누르세요.` + (HINT[sel.id] ?? HINT[sel.kind]); };
   const paint = () => {
     list.replaceChildren(...Object.keys(GROUP).filter((g) => items.some((it) => it.kind === g)).flatMap((g) => [
       el("h4", { textContent: GROUP[g] }),
@@ -1035,36 +1035,36 @@ async function keySettings() {
     if (code === "Escape") return;
     if (sel.kind === "tool") {
       const m = /^(?:Key([A-Z])|Digit(\d))$/.exec(code);
-      if (!m || mods) return bad(code, "도구 단축키는 영문자나 숫자 한 글자만 쓸 수 있습니다.");
+      if (!m || mods) return bad(code, "도구 단축키는 영문자 또는 숫자 한 개만 쓸 수 있습니다.");
       const k = (m[1] ?? m[2]).toLowerCase();
       const other = items.find((o) => o.kind === "tool" && o !== sel && S.keys[o.id] === k);
-      if (other) return bad(code, `${k.toUpperCase()}는 이미 "${other.label}"에 쓰고 있습니다. 다른 키를 누르세요.`);
+      if (other) return bad(code, `${k.toUpperCase()}: ‘${other.label}’에서 이미 사용 중입니다.`);
       S.keys[sel.id] = k; localStorage.setItem("keys", JSON.stringify(S.keys));
     } else if (sel.kind === "action") {
-      if (mods & 8) return bad(code, "Win 키는 쓸 수 없습니다.");
+      if (mods & 8) return bad(code, "Windows 키는 사용할 수 없습니다.");
       const combo = ((mods & 1 ? "C" : "") + (mods & 2 ? "A" : "") + (mods & 4 ? "S" : "")).replace(/.+/, "$&-") + code;
-      if (!(mods & 3) && !/^F\d+$/.test(code)) return bad(code, "메뉴 단축키는 Ctrl이나 Alt와 함께 눌러야 합니다. (F1~F12는 혼자도 됩니다)");
-      if (RESERVED_COMBO.includes(combo)) return bad(code, `${comboName(combo)}는 복사·붙여넣기 같은 기본 기능에 쓰여 바꿀 수 없습니다.`);
+      if (!(mods & 3) && !/^F\d+$/.test(code)) return bad(code, "Ctrl 또는 Alt와 함께 눌러야 합니다. (F1~F12는 단독 사용 가능)");
+      if (RESERVED_COMBO.includes(combo)) return bad(code, `${comboName(combo)}: 시스템 단축키라 사용할 수 없습니다.`);
       const otherId = EXTRA_COMBO[combo] ?? Object.keys(S.akeys).find((o) => o !== sel.id && S.akeys[o] === combo);
-      if (otherId && otherId !== sel.id) return bad(code, `${comboName(combo)}는 이미 "${ACTIONS[otherId][0]}"에 쓰고 있습니다. 다른 키를 누르세요.`);
+      if (otherId && otherId !== sel.id) return bad(code, `${comboName(combo)}: ‘${ACTIONS[otherId][0]}’에서 이미 사용 중입니다.`);
       S.akeys[sel.id] = combo; localStorage.setItem("akeys", JSON.stringify(S.akeys));
     } else {
       const vk = codeVk(code);
-      if (!vk) return bad(code, "이 키는 쓸 수 없습니다.");
+      if (!vk) return bad(code, "사용할 수 없는 키입니다.");
       const key = vk | (mods << 16);
-      if (mods & 8) return bad(code, "Win 키는 쓸 수 없습니다.");
-      if (sel.id === "circle" && !(mods & 1)) return bad(code, "화면 어디서나 쓰는 단축키라 Ctrl과 함께 눌러야 합니다. (예: Ctrl + Shift + Space)");
-      if (sel.id === "quick" && mods && !(mods & 1)) return bad(code, "조합해서 쓰려면 Ctrl을 포함해야 합니다. 키 하나만 써도 됩니다.");
+      if (mods & 8) return bad(code, "Windows 키는 사용할 수 없습니다.");
+      if (sel.id === "circle" && !(mods & 1)) return bad(code, "Ctrl과 함께 눌러야 합니다. (예: Ctrl + Shift + Space)");
+      if (sel.id === "quick" && mods && !(mods & 1)) return bad(code, "조합 키를 쓰려면 Ctrl을 포함해야 합니다.");
       const other = items.find((o) => o.kind === "global" && o !== sel && hot[o.id] === key);
-      if (other) return bad(code, `이미 "${other.label}"에 쓰고 있습니다. 다른 키를 누르세요.`);
+      if (other) return bad(code, `‘${other.label}’에서 이미 사용 중입니다.`);
       hot[sel.id] = key; T.core.invoke("set_hotkey", { which: sel.id, key });
     }
-    applyKeys(); armed = 0; paint(); flash(code, "hit"); say(`"${sel.label}" → ${nameOf(sel)} 저장했습니다.`);
+    applyKeys(); armed = 0; paint(); flash(code, "hit"); say(`${sel.label}: ${nameOf(sel)}(으)로 변경됨`);
   };
   board.onclick = (e) => {
     const code = e.target.closest(".k")?.dataset.code; if (!code) return;
     const mod = codeMod(code);
-    if (mod) { if (sel.kind === "tool") return bad(code, "도구 단축키는 영문자나 숫자 한 글자만 쓸 수 있습니다."); armed ^= mod; paint(); return say("조합 키를 골랐습니다. 이어서 함께 쓸 키를 누르세요."); }
+    if (mod) { if (sel.kind === "tool") return bad(code, "도구 단축키는 영문자 또는 숫자 한 개만 쓸 수 있습니다."); armed ^= mod; paint(); return say("함께 사용할 키를 누르세요."); }
     assign(code, armed);
   };
   const down = (e) => {
@@ -1075,18 +1075,18 @@ async function keySettings() {
     assign(e.code, (e.ctrlKey ? 1 : 0) | (e.altKey ? 2 : 0) | (e.shiftKey ? 4 : 0) | (e.metaKey ? 8 : 0));
   };
   const up = (e) => { if (e.key !== "Escape") e.preventDefault(); const b = keyEl[e.code]; if (b && !(codeMod(e.code) & armed)) b.classList.remove("held"); };
-  const reset = el("button", { className: "tb", textContent: "처음 값으로", onclick: () => {
+  const reset = el("button", { className: "tb", textContent: "기본값으로 재설정", onclick: () => {
     Object.assign(S.keys, { hand: "v", pen: "p", hl: "h", eraser: "e", text: "t", sign: "g", region: "q" });
     for (const k of Object.keys(ACTIONS)) S.akeys[k] = ACTIONS[k][1];
     localStorage.removeItem("keys"); localStorage.removeItem("akeys");
     if (hot) { hot.circle = 0x20 | (5 << 16); hot.quick = 0x20; T.core.invoke("set_hotkey", { which: "circle", key: hot.circle }).then(() => T.core.invoke("set_hotkey", { which: "quick", key: hot.quick })).catch(() => {}); }
-    applyKeys(); paint(); say("모든 단축키를 처음 값으로 되돌렸습니다.");
+    applyKeys(); paint(); say("모든 단축키를 기본값으로 재설정했습니다.");
   } });
   window.addEventListener("keydown", down, true); window.addEventListener("keyup", up, true);
   dlg.classList.add("wide");
   T?.core.invoke("hotkeys_pause", { on: true });
   paint(); say();
-  await dialog({ title: "단축키 설정", body: [list, board, el("div", { className: "krowend" }, note, reset)], buttons: [{ label: "닫기", accent: true, value: true }] });
+  await dialog({ title: "단축키", body: [list, board, el("div", { className: "krowend" }, note, reset)], buttons: [{ label: "닫기", accent: true, value: true }] });
   window.removeEventListener("keydown", down, true); window.removeEventListener("keyup", up, true);
   dlg.classList.remove("wide");
   T?.core.invoke("hotkeys_pause", { on: false });
@@ -1107,7 +1107,7 @@ async function setFull(on = !isFull) {
   isFull = on; document.body.classList.toggle("full", on);
   try { await T?.window.getCurrentWindow().setFullscreen(on); } catch {}
   if (!T) { try { on ? await document.documentElement.requestFullscreen() : await document.exitFullscreen(); } catch {} }
-  if (on) toast("전체 화면입니다. Esc를 누르면 돌아갑니다.", 2500);
+  if (on) toast("전체 화면을 끝내려면 Esc를 누르세요.", 2500);
 }
 /** 메인 화면으로: 빠른 미리보기에서는 뷰어 창으로 열고, 전체 화면에서는 보통 창으로 돌아간다. */
 function toMain() { if (PEEK) editInMain(); else if (isFull) setFull(false); }
@@ -1182,7 +1182,7 @@ async function ocrAll() {
   if (!S.pages.length) return;
   if (ocrRun && ocrRun.token === S.docToken) {
     if (performance.now() - ocrRun.at < 600) return;   // 두 번 누르기(더블 클릭)로 바로 멈추지 않게
-    ocrRun.stop = true; return toast("글자 인식을 멈춥니다…");
+    ocrRun.stop = true; return toast("텍스트 인식을 중단하는 중…");
   }
   const run = (ocrRun = { token: S.docToken, stop: false, at: performance.now() });
   $("btnOcr").classList.add("busy");
@@ -1192,25 +1192,25 @@ async function ocrAll() {
     const targets = [];
     for (const p of S.pages) if (p.ocr || !(await pageText(p)).length) targets.push(p);
     if (token !== S.docToken) return;
-    if (!targets.length) return toast("이 문서는 모든 쪽에 글자가 들어 있어 인식할 필요가 없습니다. 바로 찾거나 복사할 수 있습니다.", 4500);
+    if (!targets.length) return toast("이미 텍스트가 포함된 문서입니다.", 4500);
     const { recognize } = await import("./ocr.js");
     let found = 0, engine = "";
     for (const [n, p] of targets.entries()) {
-      toast(`글자 인식 중… ${n + 1} / ${targets.length}쪽 (단추를 다시 누르면 멈춥니다)`, 0);
+      toast(`텍스트 인식 중… ${n + 1} / ${targets.length} (다시 누르면 중단)`, 0);
       const { cv, k } = await renderFull(p, 3, { white: true });
       const r = await recognize(cv);
       if (token !== S.docToken) return;
-      if (run.stop) { toast(`글자 인식을 멈췄습니다 (${n} / ${targets.length}쪽 완료)`); return; }
+      if (run.stop) { toast(`텍스트 인식을 중단했습니다. (${n} / ${targets.length}페이지 완료)`); return; }
       engine = r.engine;
       p.text = r.words.map((w) => ({ t: w.text, s: w.text.toLowerCase(), x: w.x / k, y: w.y / k, w: w.w / k, h: w.h / k }));
       p.ocr = true; p.index = null; found += r.words.length;
       p.tl?.remove(); p.tl = null;
       if (p.visible) buildTextLayer(p);
     }
-    toast(found ? `글자 인식 완료: 낱말 ${found}개${engine === "tesseract" ? " (내장 인식기 사용)" : ""}. 이제 찾기와 글자 선택이 됩니다.` : "글자를 찾지 못했습니다.", 4500);
+    toast(found ? `텍스트 인식을 완료했습니다.${engine === "tesseract" ? " (기본 인식 엔진 사용)" : ""}` : "텍스트를 찾을 수 없습니다.", 4500);
     if (!$("find").hidden) runFind();
   } catch (e) {
-    if (token === S.docToken) toast(`글자 인식에 실패했습니다: ${e?.message ?? e}`);
+    if (token === S.docToken) toast(`텍스트를 인식할 수 없습니다. (${e?.message ?? e})`);
   } finally { if (ocrRun === run) { ocrRun = null; $("btnOcr").classList.remove("busy"); } }
 }
 
@@ -1236,7 +1236,7 @@ async function readRegion(p) {
   box.style.left = clamp(pr.left - br.left + r.x * scale(), 10, br.width - 372) + "px";
   const below = pr.top - br.top + (r.y + r.h) * scale() + 10;
   box.style.top = (below + 200 < br.height ? below : clamp(pr.top - br.top + r.y * scale() - 210, 76, br.height - 210)) + "px";
-  ta.value = "읽는 중…";
+  ta.value = "인식 중…";
   const token = S.docToken;
   let text = "";
   try {
@@ -1256,16 +1256,16 @@ async function readRegion(p) {
     } else {
       text = (await (await import("./ocr.js")).recognize(await cropRegion())).text;
     }
-  } catch (e) { text = ""; toast(`읽지 못했습니다: ${e?.message ?? e}`); }
+  } catch (e) { text = ""; toast(`텍스트를 인식할 수 없습니다. (${e?.message ?? e})`); }
   if (token !== S.docToken || regionPage !== p) return;
   ta.value = text.replace(/[ \t]+/g, " ").trim();
-  ta.placeholder = "글자를 찾지 못했습니다";
+  ta.placeholder = "텍스트를 찾을 수 없습니다.";
   ta.focus(); ta.select();
 }
 const regionValue = () => { const ta = $("regionText"); return (ta.selectionEnd > ta.selectionStart ? ta.value.slice(ta.selectionStart, ta.selectionEnd) : ta.value).trim(); };
 $("regionCopy").onclick = async () => {
-  try { await navigator.clipboard.writeText(regionValue()); toast("복사했습니다"); }
-  catch { $("regionText").select(); document.execCommand("copy"); toast("복사했습니다"); }
+  try { await navigator.clipboard.writeText(regionValue()); toast("복사됨"); }
+  catch { $("regionText").select(); document.execCommand("copy"); toast("복사됨"); }
 };
 $("regionWeb").onclick = () => regionValue() && openExternal("https://www.google.com/search?q=" + encodeURIComponent(regionValue()));
 $("regionTr").onclick = () => regionValue() && openExternal("https://translate.google.com/?sl=auto&tl=ko&op=translate&text=" + encodeURIComponent(regionValue()));
@@ -1276,8 +1276,8 @@ $("regionLens").onclick = async () => {
     const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
     await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
     openExternal("https://lens.google.com/");
-    toast("고른 곳을 그림으로 복사했습니다. 열린 Google 렌즈 화면에서 Ctrl+V로 붙여 넣으세요.", 8000);
-  } catch (e) { toast(`그림을 복사하지 못했습니다: ${e?.message ?? e}`); }
+    toast("이미지를 복사했습니다. Google 렌즈에서 Ctrl+V로 붙여 넣으세요.", 8000);
+  } catch (e) { toast(`이미지를 복사할 수 없습니다. (${e?.message ?? e})`); }
 };
 $("regionClose").onclick = closeRegion;
 $("regionText").addEventListener("keydown", (e) => { if (e.key === "Escape") closeRegion(); });
@@ -1331,8 +1331,8 @@ async function runFind() {
     }
   }
   S.hits = hits;
-  if (blank) toast(`글자가 없는 쪽이 ${blank}쪽 있습니다. 글자 인식(Ctrl+R)을 하면 그 쪽도 찾을 수 있습니다.`, 5000);
-  if (!hits.length) { $("findCount").textContent = "없음"; return; }
+  if (blank) toast(`텍스트가 없는 페이지가 ${blank}개 있습니다. 텍스트 인식을 실행하면 함께 검색됩니다.`, 5000);
+  if (!hits.length) { $("findCount").textContent = "결과 없음"; return; }
   const first = hits.findIndex((h) => h.p.i >= S.current);
   gotoHit(first < 0 ? 0 : first);
   for (const p of S.pages) if (p.hits.length) drawOverlay(p);
@@ -1340,7 +1340,7 @@ async function runFind() {
 function gotoHit(i) {
   if (S.kind === "html") {
     const q = $("findInput").value.trim();
-    if (q && !frame.contentWindow.find(q, false, i < 0, true)) $("findCount").textContent = "없음"; else $("findCount").textContent = "";
+    if (q && !frame.contentWindow.find(q, false, i < 0, true)) $("findCount").textContent = "결과 없음"; else $("findCount").textContent = "";
     return;
   }
   if (!S.hits.length) return;
@@ -1367,7 +1367,7 @@ $("findPrev").onclick = () => (S.kind === "html" ? gotoHit(-1) : gotoHit(S.hitId
 $("findClose").onclick = () => toggleFind(false);
 
 // ───────────────────────── 저장 ─────────────────────────
-const canvasBytes = (cv, type = "image/png", q) => new Promise((res, rej) => cv.toBlob(async (b) => (b ? res(new Uint8Array(await b.arrayBuffer())) : rej(new Error("그림을 만들지 못했습니다"))), type, q));
+const canvasBytes = (cv, type = "image/png", q) => new Promise((res, rej) => cv.toBlob(async (b) => (b ? res(new Uint8Array(await b.arrayBuffer())) : rej(new Error("이미지를 만들 수 없습니다."))), type, q));
 
 /** 표시를 원본에 입힌 결과 파일을 만든다. PDF는 원래 쪽 위에 표시만 덧그린다(글자는 그대로 남는다). */
 async function buildOutput() {
@@ -1385,7 +1385,7 @@ async function buildOutput() {
     // 암호가 걸렸거나 구조를 고칠 수 없는 PDF: 쪽을 그림으로 바꿔 새 PDF를 만든다.
     out = await PDFDocument.create();
     for (const [n, p] of S.pages.entries()) {
-      toast(`그림으로 저장하는 중… ${n + 1} / ${S.pages.length}`, 0);
+      toast(`저장 중… ${n + 1} / ${S.pages.length}`, 0);
       const { cv } = await renderFull(p, 2, { annots: true, white: true });
       const img = await out.embedJpg(await canvasBytes(cv, "image/jpeg", 0.9));
       out.addPage([p.w, p.h]).drawImage(img, { x: 0, y: 0, width: p.w, height: p.h });
@@ -1416,23 +1416,23 @@ async function save() {
   closeEditor(true);
   try {
     const out = await buildOutput();
-    const name = `${S.name.replace(/\.[^.]+$/, "")} (표시).${out.ext}`;
-    const done = out.raster ? " (암호 PDF라 쪽을 그림으로 저장해 글자 검색은 되지 않습니다)" : "";
+    const name = `${S.name.replace(/\.[^.]+$/, "")} (편집됨).${out.ext}`;
+    const done = out.raster ? " 암호로 보호된 PDF는 이미지로 저장되어 텍스트 검색이 지원되지 않습니다." : "";
     if (T) {
       const dir = S.path ? S.path.replace(/[^\\/]+$/, "") : "";
       const path = await T.dialog.save({ defaultPath: dir + name, filters: [{ name: out.ext.toUpperCase(), extensions: [out.ext] }] });
       if (!path) { $("toast").hidden = true; return; }
       await T.core.invoke("write_file", out.bytes, { headers: { "x-path": encodeURIComponent(path) } });
-      toast(`저장했습니다: ${baseName(path)}${done}`, done ? 6000 : 3200);
+      toast(`‘${baseName(path)}’에 저장했습니다.${done}`, done ? 6000 : 3200);
     } else {
       const a = el("a", { href: URL.createObjectURL(new Blob([out.bytes])), download: name });
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      toast(`저장했습니다${done}`);
+      toast(`저장했습니다.${done}`);
     }
     setDirty(false);
   } catch (e) {
-    toast(`저장하지 못했습니다: ${e?.message ?? e}`);
+    toast(`저장할 수 없습니다. (${e?.message ?? e})`);
   }
 }
 window.__buildOutput = buildOutput; // 시험 스크립트용
@@ -1459,7 +1459,7 @@ async function printDoc() {
     window.addEventListener("afterprint", () => { box.replaceChildren(); urls.forEach((u) => URL.revokeObjectURL(u)); }, { once: true });
     window.print();
   } catch (e) {
-    toast(`인쇄하지 못했습니다: ${e?.message ?? e}`);
+    toast(`인쇄할 수 없습니다. (${e?.message ?? e})`);
   }
 }
 window.__preparePrint = printDoc;

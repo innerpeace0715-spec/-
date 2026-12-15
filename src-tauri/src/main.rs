@@ -25,10 +25,10 @@ pub static PEEK_PATH: Mutex<Option<String>> = Mutex::new(None);
 fn read_file(path: String, max: Option<u64>) -> Result<Response, String> {
     let meta = std::fs::metadata(&path).map_err(|e| format!("{path}: {e}"))?;
     if meta.is_dir() {
-        return Err("폴더입니다".into());
+        return Err("폴더는 열 수 없습니다.".into());
     }
     if max.is_some_and(|m| meta.len() > m) {
-        return Err(format!("파일이 너무 큽니다 ({} MB)", meta.len() / 1_048_576));
+        return Err(format!("파일이 너무 큽니다. ({} MB)", meta.len() / 1_048_576));
     }
     let data = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
     // 서클 투 서치용으로 찍어 둔 화면 그림은 읽은 뒤 바로 지운다(화면 내용이 디스크에 남지 않게).
@@ -106,12 +106,12 @@ fn set_hotkey(app: AppHandle, which: String, key: u32) -> Result<(), String> {
     // 빠른 미리보기는 키 하나만 쓰거나 Ctrl을 포함해야 한다(Shift·Alt만 쓰면 글자 입력이나 메뉴와 부딪힌다).
     let (vk, mods) = (key & 0xffff, key >> 16);
     if vk == 0 || vk == 0x1b || mods & !7 != 0 || (which == "circle" && mods & 1 == 0) || (which == "quick" && mods != 0 && mods & 1 == 0) {
-        return Err("쓸 수 없는 단축키입니다".into());
+        return Err("사용할 수 없는 단축키입니다.".into());
     }
     let mut s = load_settings(&app);
     let other = if which == "quick" { s["circle_key"].as_u64().unwrap_or(DEFAULT_CIRCLE_KEY as u64) } else { s["quick_key"].as_u64().unwrap_or(DEFAULT_QUICK_KEY as u64) };
     if other == key as u64 {
-        return Err("다른 단축키와 같습니다".into());
+        return Err("이미 사용 중인 단축키입니다.".into());
     }
     s[field] = key.into();
     save_settings(&app, &s);
@@ -225,10 +225,10 @@ fn save_settings(app: &AppHandle, v: &serde_json::Value) {
 
 fn build_tray(app: &AppHandle, quick_on: bool, auto_on: bool) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "미리보기 열기", true, None::<&str>)?;
-    let quick = CheckMenuItem::with_id(app, "quick", "탐색기에서 스페이스로 빠른 미리보기", true, quick_on, None::<&str>)?;
-    let auto = CheckMenuItem::with_id(app, "auto", "윈도우 시작 시 실행", true, auto_on, None::<&str>)?;
-    let logs = MenuItem::with_id(app, "log", "빠른 미리보기 문제 기록 보기", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "끝내기", true, None::<&str>)?;
+    let quick = CheckMenuItem::with_id(app, "quick", "파일 탐색기에서 빠른 미리보기 사용", true, quick_on, None::<&str>)?;
+    let auto = CheckMenuItem::with_id(app, "auto", "Windows 시작 시 자동 실행", true, auto_on, None::<&str>)?;
+    let logs = MenuItem::with_id(app, "log", "진단 로그 보기", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[&open, &PredefinedMenuItem::separator(app)?, &quick, &auto, &logs, &PredefinedMenuItem::separator(app)?, &quit],
@@ -337,7 +337,7 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("미리보기를 시작하지 못했습니다")
         .run(|_app, event| {
-            // 창을 모두 닫아도 트레이에서 대기한다. "끝내기"(exit 호출)일 때만 끝난다.
+            // 창을 모두 닫아도 트레이에서 대기한다. "종료"(exit 호출)일 때만 끝난다.
             if let RunEvent::ExitRequested { api, code, .. } = event {
                 if code.is_none() {
                     api.prevent_exit();

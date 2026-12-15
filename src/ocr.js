@@ -10,7 +10,7 @@ function getWorker() {
     if (!window.Tesseract) {
       await new Promise((res, rej) => {
         const s = document.createElement("script");
-        s.src = BASE + "tesseract.min.js"; s.onload = res; s.onerror = () => rej(new Error("글자 인식 엔진을 불러오지 못했습니다"));
+        s.src = BASE + "tesseract.min.js"; s.onload = res; s.onerror = () => rej(new Error("텍스트 인식 엔진을 불러올 수 없습니다."));
         document.head.append(s);
       });
     }
