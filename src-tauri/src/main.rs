@@ -30,9 +30,13 @@ fn read_file(path: String, max: Option<u64>) -> Result<Response, String> {
     if max.is_some_and(|m| meta.len() > m) {
         return Err(format!("파일이 너무 큽니다 ({} MB)", meta.len() / 1_048_576));
     }
-    std::fs::read(&path)
-        .map(Response::new)
-        .map_err(|e| format!("{path}: {e}"))
+    let data = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+    // 서클 투 서치용으로 찍어 둔 화면 그림은 읽은 뒤 바로 지운다(화면 내용이 디스크에 남지 않게).
+    let p = std::path::Path::new(&path);
+    if p.file_name().and_then(|n| n.to_str()) == Some("miribogi-screen.bmp") && p.parent() == Some(std::env::temp_dir().as_path()) {
+        let _ = std::fs::remove_file(p);
+    }
+    Ok(Response::new(data))
 }
 
 /// 본문(바이너리)을 `x-path` 헤더(퍼센트 인코딩된 UTF-8 경로)에 저장한다. 뷰어 창만 쓸 수 있다.
@@ -67,8 +71,8 @@ fn quit(app: AppHandle) {
 
 /// 워드·엑셀·파워포인트 문서를 설치된 오피스로 PDF로 바꾸고 그 경로를 돌려준다.
 #[tauri::command(async)]
-fn convert_office(path: String) -> Result<String, String> {
-    office::to_pdf(&path)
+fn convert_office(window: tauri::WebviewWindow, path: String) -> Result<String, String> {
+    office::to_pdf(&path, (window.label() != "main") as usize)
 }
 
 /// 그림(PNG 본문)의 글자를 Windows 글자 인식으로 읽는다.
@@ -98,7 +102,17 @@ fn set_hotkey(app: AppHandle, which: String, key: u32) -> Result<(), String> {
         "circle" => "circle_key",
         _ => return Err("알 수 없는 단축키".into()),
     };
+    // 조합 키 규칙: Win은 쓰지 않는다. 화면 어디서나 쓰는 서클 투 서치는 Ctrl이 꼭 있어야 하고,
+    // 빠른 미리보기는 키 하나만 쓰거나 Ctrl을 포함해야 한다(Shift·Alt만 쓰면 글자 입력이나 메뉴와 부딪힌다).
+    let (vk, mods) = (key & 0xffff, key >> 16);
+    if vk == 0 || vk == 0x1b || mods & !7 != 0 || (which == "circle" && mods & 1 == 0) || (which == "quick" && mods != 0 && mods & 1 == 0) {
+        return Err("쓸 수 없는 단축키입니다".into());
+    }
     let mut s = load_settings(&app);
+    let other = if which == "quick" { s["circle_key"].as_u64().unwrap_or(DEFAULT_CIRCLE_KEY as u64) } else { s["quick_key"].as_u64().unwrap_or(DEFAULT_QUICK_KEY as u64) };
+    if other == key as u64 {
+        return Err("다른 단축키와 같습니다".into());
+    }
     s[field] = key.into();
     save_settings(&app, &s);
     #[cfg(windows)]

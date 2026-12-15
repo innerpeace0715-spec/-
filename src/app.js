@@ -141,7 +141,7 @@ async function openPath(path) {
         else await openBytes(bytes, name, path, seq);
       }
     }
-    if (/miribogi-screen\.bmp$/i.test(path)) return startScreenSearch();
+    if (/miribogi-screen\.bmp$/i.test(path)) { fresh(seq); await startScreenSearch(seq); return; }
     if ($("toast").textContent === "문서를 여는 중…") $("toast").hidden = true;
     if (!PEEK) remember(path);
   } catch (e) {
@@ -174,6 +174,8 @@ function resetDoc(kind, name, path) {
   frame.removeAttribute("srcdoc");
   video.pause(); video.removeAttribute("src"); video.load();
   S.findToken++; S.docToken++;
+  if (ocrRun) { ocrRun = null; $("btnOcr").classList.remove("busy"); if (/^글자 인식/.test($("toast").textContent)) $("toast").hidden = true; }
+  if (screenSide !== null) { document.body.classList.toggle("noside", screenSide); screenSide = null; }
   Object.assign(S, { kind, doc: null, bytes: null, name, path, locked: false, pages: [], undo: [], redo: [], hits: [], hitIdx: -1, current: 0, zoom: 1 });
   document.body.dataset.kind = kind ?? "";
   document.body.classList.toggle("empty", !kind);
@@ -184,13 +186,16 @@ function resetDoc(kind, name, path) {
   setDirty(false); updateButtons();
 }
 
-/** 화면 전체를 찍은 그림이 열렸을 때: 창을 키우고 바로 서클 투 서치를 시작한다. */
-async function startScreenSearch() {
-  S.name = "화면에서 찾기"; $("docName").textContent = S.name; setDirty(false);
+/** 화면을 찍은 그림이 열렸을 때: 창을 키우고 바로 서클 투 서치를 시작한다. */
+let screenSide = null;   // 화면 검색 전의 축소판 숨김 상태(다음 문서를 열 때 되돌린다)
+async function startScreenSearch(seq) {
+  S.name = "화면에서 찾기"; S.path = null; $("docName").textContent = S.name; setDirty(false);
+  screenSide = document.body.classList.contains("noside");
   document.body.classList.add("noside");
   try { await T.window.getCurrentWindow().maximize(); } catch {}
   await new Promise((r) => setTimeout(r, 120));
   const p = S.pages[0];
+  if (seq !== openSeq || !p) return;
   setZoom(Math.min(fitZoom(), (viewer.clientHeight - 84 - 28) / (p.h * BASE)));
   await setTool("region");
   toast("찾고 싶은 곳에 동그라미를 그리세요", 5000);
@@ -263,7 +268,7 @@ function ensurePage(p) {
     const vp = pg.getViewport({ scale: 1 });
     p.pdfPage = pg; p.vp = vp;
     if (S.doc === doc && (Math.abs(vp.width - p.w) > 0.5 || Math.abs(vp.height - p.h) > 0.5)) {
-      p.w = vp.width; p.h = vp.height; p.k = 0;
+      p.w = vp.width; p.h = vp.height; p.k = 0; p.gen = (p.gen ?? 0) + 1;
       p.el.style.width = p.w * scale() + "px"; p.el.style.height = p.h * scale() + "px";
       p.thumb.firstChild.style.height = Math.round((132 * p.h) / p.w) + "px";
       if (p.visible) queueMicrotask(() => { renderPage(p); drawOverlay(p); });
@@ -355,13 +360,14 @@ async function renderPage(p) {
   const k = pixelRatio(p);
   if (p.k === k) return;
   p.k = k;
+  const gen = (p.gen = (p.gen ?? 0) + 1);   // 쪽 크기가 바뀌어 다시 그릴 때 먼저 시작한 그림을 버리기 위한 번호
   p.task?.cancel();
   const cv = el("canvas", { width: Math.max(1, Math.round(p.w * k)), height: Math.max(1, Math.round(p.h * k)) });
   try {
     const task = await paintPage(p, cv.getContext("2d"), k);
     if (task) { p.task = task; await task.promise; }
-  } catch { if (p.k === k) p.k = 0; return; }   // 취소됐거나 그리기 실패(다음에 다시 그린다)
-  if (p.k !== k || !p.visible) return;
+  } catch { if (p.gen === gen) p.k = 0; return; }   // 취소됐거나 그리기 실패(다음에 다시 그린다)
+  if (p.gen !== gen || p.k !== k || !p.visible) return;
   p.task = null;
   p.cv.replaceWith(cv); p.cv = cv;
   if (!p.tl) buildTextLayer(p);
@@ -814,51 +820,118 @@ function hotkeyName(key) {
   const base = names[vk] ?? (vk >= 0x70 && vk <= 0x7b ? `F${vk - 0x6f}` : (vk >= 0x30 && vk <= 0x5a) ? String.fromCharCode(vk) : `키 ${vk}`);
   return [(m & 1) && "Ctrl", (m & 2) && "Alt", (m & 4) && "Shift", (m & 8) && "Win", base].filter(Boolean).join(" + ");
 }
+/* 화면에 그리는 자판. [키 코드, 글자, 너비] */
+const KB_ROWS = [
+  [["Escape", "Esc", 1.3], ..."1 2 3 4 5 6 7 8 9 10 11 12".split(" ").map((n) => ["F" + n, "F" + n, 1])],
+  [["Backquote", "`", 1], ..."1234567890".split("").map((n) => ["Digit" + n, n, 1]), ["Minus", "-", 1], ["Equal", "=", 1], ["Backspace", "⌫", 1.8]],
+  [["Tab", "Tab", 1.5], ..."QWERTYUIOP".split("").map((c) => ["Key" + c, c, 1]), ["BracketLeft", "[", 1], ["BracketRight", "]", 1], ["Backslash", "\\", 1.3]],
+  [["CapsLock", "Caps", 1.8], ..."ASDFGHJKL".split("").map((c) => ["Key" + c, c, 1]), ["Semicolon", ";", 1], ["Quote", "'", 1], ["Enter", "Enter", 2.05]],
+  [["ShiftLeft", "Shift", 2.3], ..."ZXCVBNM".split("").map((c) => ["Key" + c, c, 1]), ["Comma", ",", 1], ["Period", ".", 1], ["Slash", "/", 1], ["ShiftRight", "Shift", 2.6]],
+  [["ControlLeft", "Ctrl", 1.5], ["MetaLeft", "Win", 1.2], ["AltLeft", "Alt", 1.2], ["Space", "Space", 6.6], ["AltRight", "Alt", 1.2], ["ControlRight", "Ctrl", 1.5]],
+];
+const KB_VK = { Space: 0x20, Enter: 0x0d, Tab: 0x09, Backspace: 0x08, CapsLock: 0x14, Backquote: 0xc0, Minus: 0xbd, Equal: 0xbb, BracketLeft: 0xdb, BracketRight: 0xdd, Backslash: 0xdc, Semicolon: 0xba, Quote: 0xde, Comma: 0xbc, Period: 0xbe, Slash: 0xbf };
+const KB_MOD = { Control: 1, Alt: 2, Shift: 4, Meta: 8 };
+const codeMod = (code) => KB_MOD[code.replace(/Left$|Right$/, "")] ?? 0;
+function codeVk(code) {
+  if (/^Key[A-Z]$/.test(code)) return code.charCodeAt(3);
+  if (/^Digit\d$/.test(code)) return code.charCodeAt(5);
+  if (/^F\d+$/.test(code)) return 0x6f + +code.slice(1);
+  return KB_VK[code] ?? 0;
+}
+function vkCode(vk) {
+  if (vk >= 0x41 && vk <= 0x5a) return "Key" + String.fromCharCode(vk);
+  if (vk >= 0x30 && vk <= 0x39) return "Digit" + String.fromCharCode(vk);
+  if (vk >= 0x70 && vk <= 0x7b) return "F" + (vk - 0x6f);
+  return Object.keys(KB_VK).find((c) => KB_VK[c] === vk) ?? "";
+}
+/** 한글 입력 상태에서도 같은 자리의 영문자·숫자를 돌려준다. */
+function plainKey(e) {
+  const m = /^(?:Key([A-Z])|Digit(\d))$/.exec(e.code ?? "");
+  return m ? (m[1] ?? m[2]).toLowerCase() : (e.key ?? "").toLowerCase();
+}
+
+/** 단축키 설정: 항목을 고르고 키를 누르면(또는 자판 그림을 누르면) 그 키에 불이 들어오며 바로 저장된다. */
 async function keySettings() {
   if (PEEK || $("dlg").open) return;
-  const grid = el("div", { className: "keys" });
-  const note = el("span", { textContent: "바꿀 항목을 누른 다음 새 키를 누르세요. Esc는 취소입니다." });
-  const row = (label, text, onKey) => {
-    const b = el("button", { className: "tb", textContent: text });
-    b.onclick = () => { for (const o of grid.querySelectorAll(".listen")) o.classList.remove("listen"); b.classList.add("listen"); note.textContent = `"${label}"에 쓸 키를 누르세요…`; };
-    b.onkeydown = (e) => {
-      if (!b.classList.contains("listen")) return;
-      e.preventDefault(); e.stopPropagation();
-      if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
-      if (e.key === "Escape") { b.classList.remove("listen"); note.textContent = "취소했습니다."; return; }
-      const r = onKey(e);
-      if (typeof r === "string") { note.textContent = r; return; }
-      b.classList.remove("listen"); b.textContent = r.text; note.textContent = `"${label}" 단축키를 ${r.text}(으)로 바꿨습니다.`;
-    };
-    grid.append(el("span", { textContent: label }), b);
+  const dlg = $("dlg");
+  const hot = T ? await T.core.invoke("get_hotkeys").catch(() => null) : null;
+  const items = Object.keys(S.keys).map((id) => ({ id, label: TOOL_LABEL[id].replace(/\(.*\)/, ""), global: false }));
+  if (hot) items.push({ id: "quick", label: "빠른 미리보기", global: true }, { id: "circle", label: "화면 서클 투 서치", global: true });
+  let sel = items[0], armed = 0;   // armed: 자판 그림에서 눌러 둔 조합 키
+  const note = el("span", { className: "knote" });
+  const list = el("div", { className: "kitems" });
+  const board = el("div", { className: "kbd" });
+  const keyEl = {};
+  for (const r of KB_ROWS) board.append(el("div", { className: "krow" }, ...r.map(([code, label, w]) => (keyEl[code] = el("button", { className: "k", textContent: label, tabIndex: -1, style: `flex-grow:${w};flex-basis:${w * 34}px` })))));
+  for (const [code, b] of Object.entries(keyEl)) b.dataset.code = code;
+  const nameOf = (it) => (it.global ? hotkeyName(hot[it.id]) : S.keys[it.id].toUpperCase());
+  /** 항목이 쓰는 키 코드들(조합 키 포함). */
+  const codesOf = (it) => {
+    if (!it.global) { const k = S.keys[it.id]; return [/\d/.test(k) ? "Digit" + k : "Key" + k.toUpperCase()]; }
+    const m = hot[it.id] >> 16, out = [vkCode(hot[it.id] & 0xffff)];
+    if (m & 1) out.push("ControlLeft", "ControlRight"); if (m & 2) out.push("AltLeft", "AltRight");
+    if (m & 4) out.push("ShiftLeft", "ShiftRight"); if (m & 8) out.push("MetaLeft");
+    return out;
   };
-  grid.append(el("h4", { textContent: "도구" }));
-  for (const t of Object.keys(S.keys)) row(TOOL_LABEL[t], S.keys[t].toUpperCase(), (e) => {
-    const k = e.key.toLowerCase();
-    if (e.ctrlKey || e.altKey || e.metaKey || !/^[a-z0-9]$/.test(k)) return "도구 단축키는 영문자나 숫자 한 글자만 쓸 수 있습니다.";
-    const other = Object.keys(S.keys).find((o) => o !== t && S.keys[o] === k);
-    if (other) return `${k.toUpperCase()}는 이미 "${TOOL_LABEL[other]}"에 쓰고 있습니다. 다른 키를 누르세요.`;
-    S.keys[t] = k; localStorage.setItem("keys", JSON.stringify(S.keys)); applyKeys();
-    return { text: k.toUpperCase() };
-  });
-  if (T) {
-    const cur = await T.core.invoke("get_hotkeys").catch(() => null);
-    if (cur) {
-      grid.append(el("h4", { textContent: "어디서나 쓰는 단축키" }));
-      const global = (which, label, other) => row(label, hotkeyName(cur[which]), (e) => {
-        const key = e.keyCode | (((e.ctrlKey ? 1 : 0) | (e.altKey ? 2 : 0) | (e.shiftKey ? 4 : 0) | (e.metaKey ? 8 : 0)) << 16);
-        if (which === "circle" && !(key >> 16)) return "화면 어디서나 쓰는 단축키라 Ctrl·Alt·Shift 중 하나와 함께 눌러야 합니다.";
-        if (key === cur[other]) return "다른 단축키와 같습니다. 다른 키를 누르세요.";
-        cur[which] = key;
-        T.core.invoke("set_hotkey", { which, key });
-        return { text: hotkeyName(key) };
-      });
-      global("quick", "탐색기에서 빠른 미리보기", "circle");
-      global("circle", "화면에서 서클 투 서치", "quick");
+  const say = (t) => { note.textContent = t ?? `"${sel.label}"에 쓸 키를 누르세요.` + (sel.id === "circle" ? " Ctrl과 함께 누르세요." : sel.global ? " Ctrl과 함께 눌러도 됩니다." : ""); };
+  const paint = () => {
+    list.replaceChildren(...items.map((it) => el("button", { className: "kitem" + (it === sel ? " sel" : ""), tabIndex: -1, onclick: () => { sel = it; armed = 0; paint(); say(); } },
+      el("span", { textContent: it.label }), el("kbd", { textContent: nameOf(it) }))));
+    const mine = new Set(codesOf(sel));
+    const used = new Map();
+    for (const it of items) if (it !== sel && it.global === sel.global) used.set(codesOf(it)[0], it.label);
+    for (const [code, b] of Object.entries(keyEl)) {
+      const mod = codeMod(code);
+      const ok = sel.global ? (mod ? mod !== 8 : codeVk(code)) && code !== "Escape" : /^(Key[A-Z]|Digit\d)$/.test(code);
+      b.className = "k" + (mine.has(code) ? " on" : "") + (used.has(code) && !mine.has(code) ? " used" : "") + (ok ? "" : " off") + (mod && (armed & mod) ? " held" : "");
+      b.title = mine.has(code) ? sel.label : used.get(code) ?? "";
     }
-    T.core.invoke("hotkeys_pause", { on: true });
-  }
-  await dialog({ title: "단축키 설정", body: [note, grid], buttons: [{ label: "닫기", accent: true, value: true }] });
+  };
+  const flash = (code, cls) => { const b = keyEl[code]; if (!b) return; b.classList.remove("hit", "bad"); void b.offsetWidth; b.classList.add(cls); };
+  /** 키 하나를 지금 고른 항목에 넣는다. */
+  const assign = (code, mods) => {
+    if (code === "Escape") return;
+    if (!sel.global) {
+      const m = /^(?:Key([A-Z])|Digit(\d))$/.exec(code);
+      if (!m || mods) { flash(code, "bad"); return say("도구 단축키는 영문자나 숫자 한 글자만 쓸 수 있습니다."); }
+      const k = (m[1] ?? m[2]).toLowerCase();
+      const other = items.find((o) => !o.global && o !== sel && S.keys[o.id] === k);
+      if (other) { flash(code, "bad"); return say(`${k.toUpperCase()}는 이미 "${other.label}"에 쓰고 있습니다. 다른 키를 누르세요.`); }
+      S.keys[sel.id] = k; localStorage.setItem("keys", JSON.stringify(S.keys)); applyKeys();
+    } else {
+      const vk = codeVk(code);
+      if (!vk) { flash(code, "bad"); return say("이 키는 쓸 수 없습니다."); }
+      const key = vk | (mods << 16);
+      if (mods & 8) { flash(code, "bad"); return say("Win 키는 쓸 수 없습니다."); }
+      if (sel.id === "circle" && !(mods & 1)) { flash(code, "bad"); return say("화면 어디서나 쓰는 단축키라 Ctrl과 함께 눌러야 합니다. (예: Ctrl + Shift + Space)"); }
+      if (sel.id === "quick" && mods && !(mods & 1)) { flash(code, "bad"); return say("조합해서 쓰려면 Ctrl을 포함해야 합니다. 키 하나만 써도 됩니다."); }
+      const other = items.find((o) => o.global && o !== sel && hot[o.id] === key);
+      if (other) { flash(code, "bad"); return say(`이미 "${other.label}"에 쓰고 있습니다. 다른 키를 누르세요.`); }
+      hot[sel.id] = key; T.core.invoke("set_hotkey", { which: sel.id, key });
+    }
+    armed = 0; paint(); flash(code, "hit"); say(`"${sel.label}" → ${nameOf(sel)} 저장했습니다.`);
+  };
+  board.onclick = (e) => {
+    const code = e.target.closest(".k")?.dataset.code; if (!code) return;
+    const mod = codeMod(code);
+    if (mod) { if (!sel.global) { flash(code, "bad"); return say("도구 단축키는 영문자나 숫자 한 글자만 쓸 수 있습니다."); } armed ^= mod; paint(); return say("조합 키를 골랐습니다. 이어서 함께 쓸 키를 누르세요."); }
+    assign(code, armed);
+  };
+  const down = (e) => {
+    if (e.key === "Escape" || !e.code) return;
+    e.preventDefault(); e.stopPropagation();
+    keyEl[e.code]?.classList.add("held");
+    if (codeMod(e.code) || e.repeat) return;
+    assign(e.code, (e.ctrlKey ? 1 : 0) | (e.altKey ? 2 : 0) | (e.shiftKey ? 4 : 0) | (e.metaKey ? 8 : 0));
+  };
+  const up = (e) => { if (e.key !== "Escape") e.preventDefault(); const b = keyEl[e.code]; if (b && !(codeMod(e.code) & armed)) b.classList.remove("held"); };
+  window.addEventListener("keydown", down, true); window.addEventListener("keyup", up, true);
+  dlg.classList.add("wide");
+  T?.core.invoke("hotkeys_pause", { on: true });
+  paint(); say();
+  await dialog({ title: "단축키 설정", body: [list, board, note], buttons: [{ label: "닫기", accent: true, value: true }] });
+  window.removeEventListener("keydown", down, true); window.removeEventListener("keyup", up, true);
+  dlg.classList.remove("wide");
   T?.core.invoke("hotkeys_pause", { on: false });
 }
 
@@ -878,7 +951,7 @@ function onKey(e) {
   if ($("dlg").open) return;
   const ae = document.activeElement;
   const typing = /^(INPUT|TEXTAREA)$/.test(ae?.tagName) && ae.type !== "range" && !ae.readOnly;
-  const k = e.key.toLowerCase();
+  const k = plainKey(e);
   if (e.ctrlKey || e.metaKey) {
     const has = S.kind && S.kind !== "media", paged = S.pages.length > 0;
     const map = {
@@ -927,11 +1000,14 @@ function partRect(p, it, f0, f1) {
 }
 
 // ───────────────────────── 글자 인식 ─────────────────────────
-let ocrBusy = false, ocrStop = false;
+let ocrRun = null;   // 진행 중인 글자 인식 { token, stop, at }
 async function ocrAll() {
   if (!S.pages.length) return;
-  if (ocrBusy) { ocrStop = true; return toast("글자 인식을 멈춥니다…"); }
-  ocrBusy = true; ocrStop = false;
+  if (ocrRun && ocrRun.token === S.docToken) {
+    if (performance.now() - ocrRun.at < 600) return;   // 두 번 누르기(더블 클릭)로 바로 멈추지 않게
+    ocrRun.stop = true; return toast("글자 인식을 멈춥니다…");
+  }
+  const run = (ocrRun = { token: S.docToken, stop: false, at: performance.now() });
   $("btnOcr").classList.add("busy");
   const token = S.docToken;
   try {
@@ -947,7 +1023,7 @@ async function ocrAll() {
       const { cv, k } = await renderFull(p, 3, { white: true });
       const r = await recognize(cv);
       if (token !== S.docToken) return;
-      if (ocrStop) { toast(`글자 인식을 멈췄습니다 (${n} / ${targets.length}쪽 완료)`); return; }
+      if (run.stop) { toast(`글자 인식을 멈췄습니다 (${n} / ${targets.length}쪽 완료)`); return; }
       engine = r.engine;
       p.text = r.words.map((w) => ({ t: w.text, s: w.text.toLowerCase(), x: w.x / k, y: w.y / k, w: w.w / k, h: w.h / k }));
       p.ocr = true; p.index = null; found += r.words.length;
@@ -957,8 +1033,8 @@ async function ocrAll() {
     toast(found ? `글자 인식 완료: 낱말 ${found}개${engine === "tesseract" ? " (내장 인식기 사용)" : ""}. 이제 찾기와 글자 선택이 됩니다.` : "글자를 찾지 못했습니다.", 4500);
     if (!$("find").hidden) runFind();
   } catch (e) {
-    toast(`글자 인식에 실패했습니다: ${e?.message ?? e}`);
-  } finally { ocrBusy = false; $("btnOcr").classList.remove("busy"); }
+    if (token === S.docToken) toast(`글자 인식에 실패했습니다: ${e?.message ?? e}`);
+  } finally { if (ocrRun === run) { ocrRun = null; $("btnOcr").classList.remove("busy"); } }
 }
 
 // ───────────────────────── 영역 검색 ─────────────────────────

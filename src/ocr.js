@@ -58,7 +58,7 @@ function fitCanvas(src, { minSide = 1400, maxSide = 3600, enhance = false } = {}
 const isHangul = (c) => /[ㄱ-ㆎ가-힣]/.test(c);
 
 /** 한 글자씩 떨어져 나온 한글 낱말을 간격을 보고 다시 붙이고, 줄 단위 글을 만든다. */
-function tidy(words) {
+function tidy(words, ratio = 0.28) {
   const sorted = [...words].sort((a, b) => a.y - b.y || a.x - b.x);
   const lines = [];
   for (const w of sorted) {
@@ -75,7 +75,7 @@ function tidy(words) {
     for (const w of l.items) {
       const p = merged[merged.length - 1];
       const gap = p ? w.x - (p.x + p.w) : Infinity;
-      if (p && gap < l.h * 0.28 && isHangul(p.text.at(-1)) && isHangul(w.text[0])) {
+      if (p && gap < l.h * ratio && isHangul(p.text.at(-1)) && isHangul(w.text[0])) {
         const y0 = Math.min(p.y, w.y), y1 = Math.max(p.y + p.h, w.y + w.h);
         p.text += w.text; p.w = w.x + w.w - p.x; p.y = y0; p.h = y1 - y0;
       } else merged.push({ ...w });
@@ -98,7 +98,7 @@ export async function recognize(canvas) {
       const { cv, f } = fitCanvas(canvas, { maxSide: 6000 });
       const r = await T.core.invoke("ocr_image", await pngBytes(cv));
       const words = r.words.filter((w) => w.t.trim()).map((w) => ({ text: w.t.trim(), x: w.x / f, y: w.y / f, w: w.w / f, h: w.h / f }));
-      return { ...tidy(words), engine: "windows" };
+      return { ...tidy(words, 0.1), engine: "windows" };
     } catch (e) {
       console.warn("Windows 글자 인식을 쓸 수 없어 내장 인식기로 읽습니다:", e);
     }

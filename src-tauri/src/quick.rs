@@ -13,8 +13,9 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, SRCCOPY,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
+    MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, IServiceProvider, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER,
@@ -22,9 +23,12 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, UIA_ListItemControlTypeId};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_ListItemControlTypeId,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
     VK_RIGHT, VK_RWIN, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
@@ -55,6 +59,8 @@ static TX: OnceLock<Mutex<Sender<Msg>>> = OnceLock::new();
 
 enum Msg {
     Toggle(isize),
+    /// 초점이 입력 칸일 수도 있는 곳에 있을 때: 확인해 보고 입력 칸이면 키를 돌려준다. (창, 키, Esc인가)
+    Maybe(isize, u32, bool),
     Refresh,
     Close,
     Circle,
@@ -167,39 +173,80 @@ fn mods_now() -> u32 {
         | ((down(VK_LWIN.0) || down(VK_RWIN.0)) as u32) << 3
 }
 
-/// 맨 앞 창이 탐색기이고, 글자 입력 중이 아니며, 초점이나 커서가 파일 목록에 있으면 그 창을 돌려준다.
-fn explorer_ready(log: bool) -> Option<HWND> {
+enum Ready {
+    No,
+    Yes(HWND),
+    /// 초점이 윈도우 11의 새 방식 영역(도구 모음·주소창·검색창 등)에 있어 입력 칸인지 여기서는 알 수 없다.
+    Maybe(HWND),
+}
+
+fn fg_is_ours() -> bool {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        pid == std::process::id()
+    }
+}
+
+/// 맨 앞 창이 탐색기이고, 글자 입력 중이 아니며, 초점이나 커서가 파일 목록에 있는가.
+/// 미리보기가 떠 있을 때는 커서 위치를 따지지 않는다(미리보기 창이 커서를 가려도 닫을 수 있게).
+fn explorer_ready(log: bool) -> Ready {
     unsafe {
         let fg = GetForegroundWindow();
         if fg.is_invalid() || !is_explorer(fg) {
-            return None;
+            return Ready::No;
         }
         let tid = GetWindowThreadProcessId(fg, None);
         let mut gi = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
         let _ = GetGUIThreadInfo(tid, &mut gi);
         let focus_class = if gi.hwndFocus.is_invalid() { String::new() } else { class_name(gi.hwndFocus) };
         // 이름 바꾸기 칸(Edit)이나 글자 커서가 있는 곳에서는 절대 가로채지 않는다.
-        let typing = focus_class.eq_ignore_ascii_case("Edit") || !gi.hwndCaret.is_invalid();
-        if typing {
-            return None;
+        if focus_class.eq_ignore_ascii_case("Edit") || !gi.hwndCaret.is_invalid() {
+            return Ready::No;
         }
-        let focused = in_file_list(gi.hwndFocus);
-        // 검색창·주소창은 초점이 목록 밖에 있으므로, 초점이 목록에 없을 때는 커서가 목록 위에 있고
-        // 초점이 있는 곳이 입력 칸 종류가 아닐 때만 받는다.
-        let input_like = focus_class.contains("InputSite") || focus_class.contains("TextBox") || focus_class.contains("Search");
-        if focused || (!input_like && cursor_over_list(fg)) {
-            Some(fg)
-        } else {
-            if log {
-                send(Msg::Log(format!("단축키 통과: 초점={focus_class} 목록초점={focused}")));
+        if in_file_list(gi.hwndFocus) {
+            return Ready::Yes(fg);
+        }
+        if VISIBLE.load(Ordering::Relaxed) || cursor_over_list(fg) {
+            // 초점이 없거나 폴더 나무처럼 글자를 넣지 않는 곳이면 바로 받는다.
+            if focus_class.is_empty() || focus_class == "SysTreeView32" {
+                return Ready::Yes(fg);
             }
-            None
+            return Ready::Maybe(fg);
+        }
+        if log {
+            send(Msg::Log(format!("단축키 통과: 초점={focus_class}")));
+        }
+        Ready::No
+    }
+}
+
+/// 지금 초점이 글자를 넣는 칸인가(화면 접근성 정보로 확인). 알 수 없으면 입력 칸으로 본다.
+fn focus_is_input() -> bool {
+    unsafe {
+        let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return true };
+        let Ok(el) = uia.GetFocusedElement() else { return true };
+        match el.CurrentControlType() {
+            Ok(t) => t == UIA_EditControlTypeId || t == UIA_ComboBoxControlTypeId || t == UIA_DocumentControlTypeId,
+            Err(_) => true,
         }
     }
 }
 
+/// 가로챘던 키를 원래 받을 곳에 다시 보낸다(우리가 보낸 키는 훅이 건드리지 않는다).
+fn replay_key(vk: u32) {
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk as u16), dwFlags: flags, ..Default::default() } },
+    };
+    unsafe {
+        SendInput(&[key(Default::default()), key(KEYEVENTF_KEYUP)], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && !PAUSED.load(Ordering::Relaxed) {
+    // 단축키 설정 중에는 우리 창이 맨 앞에 있을 때만 멈춘다(창을 닫아 버려도 단축키가 죽지 않게).
+    if code >= 0 && !(PAUSED.load(Ordering::Relaxed) && fg_is_ours()) {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         let m = wparam.0 as u32;
         let down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
@@ -231,16 +278,21 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     return LRESULT(1);
                 }
                 if ENABLED.load(Ordering::Relaxed) {
-                    if key == QUICK_KEY.load(Ordering::Relaxed) {
-                        if let Some(fg) = explorer_ready(true) {
-                            hold();
-                            send(Msg::Toggle(fg.0 as isize));
-                            return LRESULT(1);
+                    let esc = VISIBLE.load(Ordering::Relaxed) && key == VK_ESCAPE.0 as u32;
+                    if key == QUICK_KEY.load(Ordering::Relaxed) || esc {
+                        match explorer_ready(!esc) {
+                            Ready::Yes(fg) => {
+                                hold();
+                                send(if esc { Msg::Close } else { Msg::Toggle(fg.0 as isize) });
+                                return LRESULT(1);
+                            }
+                            Ready::Maybe(fg) => {
+                                hold();
+                                send(Msg::Maybe(fg.0 as isize, vk, esc));
+                                return LRESULT(1);
+                            }
+                            Ready::No => {}
                         }
-                    } else if VISIBLE.load(Ordering::Relaxed) && vk == VK_ESCAPE.0 as u32 && explorer_ready(false).is_some() {
-                        hold();
-                        send(Msg::Close);
-                        return LRESULT(1);
                     }
                 }
             }
@@ -275,7 +327,18 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                 Err(_) => return,
             }
         };
+        // 입력 칸일 수도 있던 경우: 확인해서 입력 칸이면 키를 돌려주고, 아니면 평소처럼 처리한다.
+        let msg = match msg {
+            Msg::Maybe(_, vk, _) if focus_is_input() => {
+                replay_key(vk);
+                continue;
+            }
+            Msg::Maybe(_, _, true) => Msg::Close,
+            Msg::Maybe(fg, _, false) => Msg::Toggle(fg),
+            m => m,
+        };
         match msg {
+            Msg::Maybe(..) => {}
             Msg::Toggle(fg) => {
                 if VISIBLE.load(Ordering::SeqCst) {
                     hide(&app);
@@ -290,7 +353,7 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                 // 마우스를 움직여 파일 위에 올려 둔 상태면 그 파일이 우선이다.
                 let moved = NAV_POS.load(Ordering::Relaxed) != pack(cursor());
                 let hovered = if moved && cursor_over_list(fg) {
-                    hovered_path(fg).unwrap_or_else(|e| {
+                    hovered_path(fg, selected.as_deref()).unwrap_or_else(|e| {
                         log(&format!("커서 아래 파일 읽기 실패: {e}"));
                         None
                     })
@@ -404,7 +467,8 @@ fn selected_path(fg: HWND) -> windows::core::Result<Option<String>> {
 
 /// 커서 아래에 있는 파일의 경로(클릭해서 고르지 않아도 된다).
 /// 화면 접근성 정보로 커서 아래 목록 항목의 이름을 얻고, 폴더 보기의 항목 중 같은 이름을 찾는다.
-fn hovered_path(fg: HWND) -> windows::core::Result<Option<String>> {
+/// 확장자를 숨긴 보기에서는 이름이 같은 파일이 여럿일 수 있다. 그때는 그중 고른 파일이 있으면 그것을, 없으면 첫 파일을 쓴다.
+fn hovered_path(fg: HWND, selected: Option<&str>) -> windows::core::Result<Option<String>> {
     unsafe {
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
         let walker = uia.ControlViewWalker()?;
@@ -424,35 +488,60 @@ fn hovered_path(fg: HWND) -> windows::core::Result<Option<String>> {
         let Some(folder) = folder_view(fg)? else { return Ok(None) };
         let items: IShellItemArray = folder.Items(SVGIO_ALLVIEW)?;
         let count = items.GetCount()?.min(20_000);
+        let mut found: Vec<String> = Vec::new();
         for i in 0..count {
             let Ok(item) = items.GetItemAt(i) else { continue };
             let Ok(disp) = item.GetDisplayName(SIGDN_NORMALDISPLAY) else { continue };
             let same = disp.to_string().map(|d| d == name).unwrap_or(false);
             CoTaskMemFree(Some(disp.0 as _));
             if same {
-                return Ok(item_path(&items, i));
-            }
-        }
-        // 확장자를 숨긴 보기에서 이름이 다르게 나오는 경우: 확장자를 뗀 이름으로 한 번 더 찾는다.
-        for i in 0..count {
-            if let Some(path) = item_path(&items, i) {
-                let file = std::path::Path::new(&path);
-                let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                let full = file.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if stem == name || full == name {
-                    return Ok(Some(path));
+                if let Some(path) = item_path(&items, i) {
+                    found.push(path);
+                    if found.len() >= 8 {
+                        break;
+                    }
                 }
             }
         }
-        Ok(None)
+        if found.is_empty() {
+            // 보이는 이름이 다르게 나오는 경우: 실제 파일 이름(확장자 포함·제외)으로 한 번 더 찾는다.
+            for i in 0..count {
+                if let Some(path) = item_path(&items, i) {
+                    let file = std::path::Path::new(&path);
+                    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                    let full = file.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    if stem == name || full == name {
+                        found.push(path);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(sel) = selected {
+            if found.iter().any(|f| f == sel) {
+                return Ok(Some(sel.to_string()));
+            }
+        }
+        Ok(found.into_iter().next())
     }
 }
 
-/// 화면 전체를 찍어 임시 폴더에 BMP로 저장하고 그 경로를 돌려준다(서클 투 서치용).
+/// 커서가 있는 화면을 찍어 임시 폴더에 BMP로 저장하고 그 경로를 돌려준다(서클 투 서치용).
 fn capture_screen() -> Result<String, String> {
     unsafe {
-        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
-        let (w, h) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        // 커서가 있는 모니터만 찍는다(여러 모니터를 한 장에 담으면 글자가 너무 작아진다).
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let (x, y, w, h) = if GetMonitorInfoW(MonitorFromPoint(cursor(), MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            let r = mi.rcMonitor;
+            (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        } else {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
         if w <= 0 || h <= 0 {
             return Err("화면 크기를 알 수 없습니다".into());
         }

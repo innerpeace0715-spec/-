@@ -23,12 +23,19 @@ pub fn clean_cache() {
 }
 
 #[cfg(not(windows))]
-pub fn to_pdf(_path: &str) -> Result<String, String> {
+pub fn to_pdf(_path: &str, _slot: usize) -> Result<String, String> {
     Err("Windows에서만 됩니다".into())
 }
 
 #[cfg(windows)]
-pub fn to_pdf(path: &str) -> Result<String, String> {
+pub fn to_pdf(path: &str, slot: usize) -> Result<String, String> {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    // 창마다 가장 최근 요청 번호. 미리보기에서 문서를 빠르게 넘길 때 밀린 변환은 건너뛴다.
+    static LATEST: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+    // 설치되어 있지 않은 것으로 확인된 오피스 프로그램(워드, 엑셀, 파워포인트). 다시 시도하지 않는다.
+    static MISSING: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+    let slot = slot.min(1);
+    let turn = LATEST[slot].fetch_add(1, Ordering::SeqCst) + 1;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     use std::os::windows::process::CommandExt;
@@ -48,7 +55,7 @@ pub fn to_pdf(path: &str) -> Result<String, String> {
     // 암호 문서는 보이지 않는 암호 창에서 멈추지 않도록 틀린 암호를 줘서 바로 실패하게 한다.
     // 새로 뜬 오피스 프로세스 번호를 .pid 파일에 적어 두어, 시간이 초과되면 그 프로세스만 끝낼 수 있게 한다.
     let (proc_name, body) = match ext.as_str() {
-        "doc" | "docx" => ("WINWORD", r#"$a = New-Object -ComObject Word.Application
+        "doc" | "docx" => ("WINWORD", r#"try { $a = New-Object -ComObject Word.Application } catch { exit 3 }
 Note-Pid
 try {
   $a.Visible = $false; $a.DisplayAlerts = 0; $a.AutomationSecurity = 3
@@ -56,7 +63,7 @@ try {
   $d = $a.Documents.Open($env:MB_IN, $false, $true, $false, 'x')
   try { $d.ExportAsFixedFormat($env:MB_TMP, 17) } finally { $d.Close($false) }
 } finally { $a.Quit() }"#),
-        "xls" | "xlsx" => ("EXCEL", r#"$a = New-Object -ComObject Excel.Application
+        "xls" | "xlsx" => ("EXCEL", r#"try { $a = New-Object -ComObject Excel.Application } catch { exit 3 }
 Note-Pid
 try {
   $a.Visible = $false; $a.DisplayAlerts = $false; $a.AutomationSecurity = 3; $a.AskToUpdateLinks = $false
@@ -64,7 +71,7 @@ try {
   try { $w.ExportAsFixedFormat(0, $env:MB_TMP) } finally { $w.Close($false) }
 } finally { $a.Quit() }"#),
         // 파워포인트는 실행 중인 것에 붙으므로, 쓰던 파워포인트가 있으면 끄지 않고 보안 설정도 되돌린다.
-        "ppt" | "pptx" => ("POWERPNT", r#"$a = New-Object -ComObject PowerPoint.Application
+        "ppt" | "pptx" => ("POWERPNT", r#"try { $a = New-Object -ComObject PowerPoint.Application } catch { exit 3 }
 Note-Pid
 $had = $a.Presentations.Count; $sec = $a.AutomationSecurity
 try {
@@ -77,6 +84,10 @@ try {
 }"#),
         _ => return Err("오피스 문서가 아닙니다".into()),
     };
+    let app_idx = match proc_name { "WINWORD" => 0, "EXCEL" => 1, _ => 2 };
+    if MISSING[app_idx].load(Ordering::Relaxed) {
+        return Err("오피스가 설치되어 있지 않습니다".into());
+    }
     let script = format!(
         r#"$ErrorActionPreference='Stop'
 $before = @(Get-Process {proc_name} -ErrorAction SilentlyContinue | ForEach-Object Id)
@@ -97,10 +108,20 @@ function Note-Pid {{
     let key = format!("{:016x}", h.finish());
     let out = dir.join(format!("{key}.pdf"));
     // 한 번에 하나씩만 변환한다(같은 문서를 동시에 바꾸다 덜 쓰인 파일을 읽는 일을 막는다).
+    // 다 만들어진 파일은 이름 바꾸기로 한 번에 생기므로 기다리지 않고 바로 쓴다.
+    if out.exists() {
+        return Ok(out.to_string_lossy().into_owned());
+    }
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = ONE.lock();
     if out.exists() {
         return Ok(out.to_string_lossy().into_owned());
+    }
+    if LATEST[slot].load(Ordering::SeqCst) != turn {
+        return Err("다른 문서를 여는 중이라 건너뛰었습니다".into());
+    }
+    if MISSING[app_idx].load(Ordering::Relaxed) {
+        return Err("오피스가 설치되어 있지 않습니다".into());
     }
     let tmp = dir.join(format!("{key}.part.pdf"));
     let pid_file = dir.join(format!("{key}.pid"));
@@ -127,7 +148,12 @@ function Note-Pid {{
                     .map(|_| out.to_string_lossy().into_owned())
                     .map_err(|e| e.to_string());
             }
-            Some(_) => break Err("오피스로 변환하지 못했습니다".to_string()),
+            Some(st) => {
+                if st.code() == Some(3) {
+                    MISSING[app_idx].store(true, Ordering::Relaxed);
+                }
+                break Err("오피스로 변환하지 못했습니다".to_string());
+            }
             None if start.elapsed() > Duration::from_secs(60) => {
                 let _ = child.kill();
                 // 이 변환을 위해 새로 뜬 오피스만 끝낸다(사용자가 쓰던 오피스는 번호가 적히지 않는다).
