@@ -1,18 +1,37 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod office;
+#[cfg(windows)]
+mod quick;
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
 use tauri::ipc::{InvokeBody, Request, Response};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_autostart::ManagerExt;
+
+/// 새로 만든 뷰어 창이 뜨자마자 열 파일.
+static PENDING: Mutex<Option<String>> = Mutex::new(None);
+/// 빠른 미리보기 창이 보여 줄 파일.
+pub static PEEK_PATH: Mutex<Option<String>> = Mutex::new(None);
 
 /// 파일 전체를 읽어 바이너리 그대로 돌려준다.
-#[tauri::command]
+#[tauri::command(async)]
 fn read_file(path: String) -> Result<Response, String> {
     std::fs::read(&path)
         .map(Response::new)
         .map_err(|e| format!("{path}: {e}"))
 }
 
-/// 본문(바이너리)을 `x-path` 헤더(퍼센트 인코딩된 UTF-8 경로)에 저장한다.
+/// 본문(바이너리)을 `x-path` 헤더(퍼센트 인코딩된 UTF-8 경로)에 저장한다. 뷰어 창만 쓸 수 있다.
 #[tauri::command]
-fn write_file(request: Request<'_>) -> Result<(), String> {
+fn write_file(window: tauri::WebviewWindow, request: Request<'_>) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("이 창에서는 저장할 수 없습니다".into());
+    }
     let InvokeBody::Raw(data) = request.body() else {
         return Err("바이너리 본문이 필요합니다".into());
     };
@@ -25,10 +44,36 @@ fn write_file(request: Request<'_>) -> Result<(), String> {
     std::fs::write(&path, data).map_err(|e| format!("{path}: {e}"))
 }
 
-/// "연결 프로그램"으로 실행됐을 때 넘어온 파일 경로.
+/// 뷰어 창이 처음 뜰 때 열 파일("연결 프로그램"으로 실행된 경우 등).
 #[tauri::command]
 fn initial_file() -> Option<String> {
-    std::env::args().skip(1).find(|a| !a.starts_with('-'))
+    PENDING.lock().unwrap().take()
+}
+
+/// 워드·엑셀·파워포인트 문서를 설치된 오피스로 PDF로 바꾸고 그 경로를 돌려준다.
+#[tauri::command(async)]
+fn convert_office(path: String) -> Result<String, String> {
+    office::to_pdf(&path)
+}
+
+#[tauri::command]
+fn peek_path() -> Option<String> {
+    PEEK_PATH.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn peek_hide(app: AppHandle) {
+    #[cfg(windows)]
+    quick::hide(&app);
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+/// 빠른 미리보기에서 "편집": 미리보기 창을 닫고 뷰어 창에서 연다.
+#[tauri::command]
+fn open_in_main(app: AppHandle, path: String) {
+    peek_hide(app.clone());
+    show_main(&app, Some(path));
 }
 
 fn percent_decode(s: &str) -> Option<String> {
@@ -48,10 +93,146 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+fn file_arg<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
+    args.into_iter().skip(1).find(|a| !a.starts_with("--"))
+}
+
+/// 뷰어 창을 앞으로 가져오고(없으면 만들고) path가 있으면 그 파일을 연다.
+/// 창 만들기는 이벤트 처리기 안에서 하면 멈출 수 있어 별도 스레드에서 한다.
+pub fn show_main(app: &AppHandle, path: Option<String>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(w) = app.get_webview_window("main") {
+            if let Some(p) = path {
+                let _ = w.emit("open-file", p);
+            }
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+            return;
+        }
+        *PENDING.lock().unwrap() = path;
+        let _ = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
+            .title("미리보기")
+            .inner_size(1280.0, 820.0)
+            .min_inner_size(900.0, 560.0)
+            .build();
+    });
+}
+
+// ── 설정(빠른 미리보기 켬/끔, 첫 실행 여부) ──
+fn settings_path(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_config_dir().ok()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join("settings.json"))
+}
+fn load_settings(app: &AppHandle) -> serde_json::Value {
+    settings_path(app)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+fn save_settings(app: &AppHandle, v: &serde_json::Value) {
+    if let Some(p) = settings_path(app) {
+        let _ = std::fs::write(p, v.to_string());
+    }
+}
+
+fn build_tray(app: &AppHandle, quick_on: bool, auto_on: bool) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "미리보기 열기", true, None::<&str>)?;
+    let quick = CheckMenuItem::with_id(app, "quick", "탐색기에서 스페이스로 빠른 미리보기", true, quick_on, None::<&str>)?;
+    let auto = CheckMenuItem::with_id(app, "auto", "윈도우 시작 시 실행", true, auto_on, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "끝내기", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[&open, &PredefinedMenuItem::separator(app)?, &quick, &auto, &PredefinedMenuItem::separator(app)?, &quit],
+    )?;
+    let (quick_item, auto_item) = (quick.clone(), auto.clone());
+    let mut tray = TrayIconBuilder::with_id("tray")
+        .tooltip("미리보기")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(move |app, ev| match ev.id().as_ref() {
+            "open" => show_main(app, None),
+            "quick" => {
+                let on = quick_item.is_checked().unwrap_or(true);
+                #[cfg(windows)]
+                quick::set_enabled(app, on);
+                let mut s = load_settings(app);
+                s["quick"] = on.into();
+                save_settings(app, &s);
+            }
+            "auto" => {
+                let on = auto_item.is_checked().unwrap_or(false);
+                let al = app.autolaunch();
+                let ok = if on { al.enable() } else { al.disable() }.is_ok();
+                if !ok {
+                    let _ = auto_item.set_checked(al.is_enabled().unwrap_or(false));
+                }
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                show_main(tray.app_handle(), None);
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
+        // 이미 실행 중이면(트레이 대기 포함) 새로 띄우지 않고 기존 프로그램이 파일을 연다.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            show_main(app, file_arg(argv));
+        }))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![read_file, write_file, initial_file])
-        .run(tauri::generate_context!())
-        .expect("미리보기를 시작하지 못했습니다");
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .invoke_handler(tauri::generate_handler![
+            read_file, write_file, initial_file, convert_office, peek_path, peek_hide, open_in_main
+        ])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            office::clean_cache();
+
+            let mut s = load_settings(&handle);
+            let quick_on = s["quick"].as_bool().unwrap_or(true);
+            // 첫 실행 때 한 번만 시작 프로그램에 등록한다. 트레이에서 끌 수 있다.
+            if !s["installed"].as_bool().unwrap_or(false) {
+                let _ = handle.autolaunch().enable();
+                s["installed"] = true.into();
+                s["quick"] = quick_on.into();
+                save_settings(&handle, &s);
+            }
+            let auto_on = handle.autolaunch().is_enabled().unwrap_or(false);
+            build_tray(&handle, quick_on, auto_on)?;
+
+            #[cfg(windows)]
+            quick::start(handle.clone(), quick_on);
+
+            let args: Vec<String> = std::env::args().collect();
+            if !args.iter().any(|a| a == "--hidden") {
+                show_main(&handle, file_arg(args));
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("미리보기를 시작하지 못했습니다")
+        .run(|_app, event| {
+            // 창을 모두 닫아도 트레이에서 대기한다. "끝내기"(exit 호출)일 때만 끝난다.
+            if let RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
 }
