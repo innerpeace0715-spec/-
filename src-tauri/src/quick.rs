@@ -3,7 +3,7 @@
 //! 키보드 훅은 "탐색기 파일 목록에 초점이 있을 때의 스페이스"만 가로채고, 나머지 키는 그대로 흘려보낸다.
 //! 이름 바꾸기·검색창·주소창에서는 초점이 파일 목록이 아니므로 스페이스가 정상 입력된다.
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, IServiceProvider, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, IServiceProvider, CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Variant::VARIANT;
@@ -28,12 +28,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, FindWindowExW, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
     GetMessageW, GetParent, GetWindowThreadProcessId, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
     GA_ROOT, GUITHREADINFO, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
+    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
 };
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 static SPACE_HELD: AtomicBool = AtomicBool::new(false);
+/// 스페이스를 가로챈 시각(ms). 키를 뗀 신호를 놓쳐도 잠시 뒤 상태가 풀리게 한다.
+static SPACE_AT: AtomicU32 = AtomicU32::new(0);
 static TX: OnceLock<Mutex<Sender<Msg>>> = OnceLock::new();
 
 enum Msg {
@@ -121,8 +123,9 @@ fn explorer_list_focused(log: bool) -> Option<HWND> {
         if in_view && !typing {
             Some(fg)
         } else {
-            if log {
-                send(Msg::Log(format!("스페이스 통과: 초점={focus_class} 목록안={in_view} 입력중={typing}")));
+            // 글자를 입력하는 중이 아닌데도 조건이 안 맞은 경우만 남긴다(원인 추적용).
+            if log && !typing {
+                send(Msg::Log(format!("스페이스 통과: 초점={focus_class} 목록안={in_view}")));
             }
             None
         }
@@ -143,10 +146,15 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 let modifier = key_down(VK_CONTROL.0) || key_down(VK_MENU.0) || key_down(VK_SHIFT.0) || key_down(VK_LWIN.0) || key_down(VK_RWIN.0);
                 if down && !modifier {
                     if SPACE_HELD.load(Ordering::SeqCst) {
-                        return LRESULT(1); // 누르고 있는 동안의 반복 입력
+                        if kb.time.wrapping_sub(SPACE_AT.load(Ordering::SeqCst)) < 1500 {
+                            SPACE_AT.store(kb.time, Ordering::SeqCst);
+                            return LRESULT(1); // 누르고 있는 동안의 반복 입력
+                        }
+                        SPACE_HELD.store(false, Ordering::SeqCst); // 뗀 신호를 놓친 경우
                     }
                     if let Some(fg) = explorer_list_focused(true) {
                         SPACE_HELD.store(true, Ordering::SeqCst);
+                        SPACE_AT.store(kb.time, Ordering::SeqCst);
                         send(Msg::Toggle(fg.0 as isize));
                         return LRESULT(1);
                     }
@@ -173,7 +181,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 
 fn worker(app: AppHandle, rx: Receiver<Msg>) {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let mut shown: Option<String> = None;
     while let Ok(msg) = rx.recv() {
@@ -298,7 +306,15 @@ fn show(app: &AppHandle, path: &str) {
 pub fn hide(app: &AppHandle) {
     VISIBLE.store(false, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("peek") {
-        let _ = w.hide();
+        // show()에서 Win32로 직접 띄웠으므로 숨길 때도 직접 숨긴다(창 라이브러리는 이 창을 숨겨진 것으로 알고 있다).
+        match w.hwnd() {
+            Ok(h) => unsafe {
+                let _ = ShowWindow(HWND(h.0 as _), SW_HIDE);
+            },
+            Err(_) => {
+                let _ = w.hide();
+            }
+        }
         let _ = w.emit("peek-clear", ());
     }
 }

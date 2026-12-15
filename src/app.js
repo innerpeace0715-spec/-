@@ -1,6 +1,6 @@
 // 미리보기: PDF·이미지·문서·동영상을 열고, 보고, 표시하는 뷰어.
 import * as pdfjs from "./vendor/pdf.min.js";
-import { toHtml, sanitize, FRAME_CSS, OFFICE_EXT, HTML_EXT } from "./docs.js";
+import { toHtml, sanitize, FRAME_CSS, OFFICE_EXT, HTML_EXT, TEXT_EXT } from "./docs.js";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.js", import.meta.url).href;
 const VENDOR = new URL("./vendor/", import.meta.url).href;
@@ -89,35 +89,49 @@ async function pickAndOpen() {
   if (path) await openPath(path);
 }
 
-const readPath = async (path) => new Uint8Array(await T.core.invoke("read_file", { path }));
+const MB = 1048576;
+const readPath = async (path, max) => new Uint8Array(await T.core.invoke("read_file", { path, max }));
+/** 여는 요청의 순번. 여는 도중 다른 파일을 열면 앞선 요청은 화면에 반영하지 않는다. */
+let openSeq = 0;
+class Stale extends Error {}
+const fresh = (seq) => { if (seq !== openSeq) throw new Stale(); };
 
 async function openPath(path) {
   if (!(await confirmDiscard())) return;
+  const seq = ++openSeq;
   const name = baseName(path), ext = extOf(name);
   try {
+    // 미리보기 창은 아는 형식만 읽는다(큰 압축 파일·실행 파일을 통째로 읽지 않게).
+    if (PEEK && !ALL_EXT.includes(ext)) return showInfo(name, "미리 볼 수 없는 형식입니다");
+    const cap = (TEXT_EXT.includes(ext) ? 8 : PEEK ? 400 : 1500) * MB;
     if (MEDIA_EXT.includes(ext)) {
       openMedia(T.core.convertFileSrc(path), name, path);
     } else {
-      let done = false;
+      let done = false, why = "";
       if (OFFICE_EXT.includes(ext)) {
         toast("문서를 여는 중…", 0);
         try {
           const pdf = await T.core.invoke("convert_office", { path });
-          await openBytes(await readPath(pdf), name, path);
+          fresh(seq);
+          await openBytes(await readPath(pdf), name, path, seq);
           done = true;
         } catch (e) {
-          if (!HTML_EXT.includes(ext)) throw new Error(`이 형식은 Microsoft Office가 있어야 열 수 있습니다 (${e?.message ?? e})`);
+          if (e instanceof Stale) throw e;
+          why = String(e?.message ?? e);
+          if (!HTML_EXT.includes(ext)) throw new Error(/인터넷/.test(why) ? why : `이 형식은 Microsoft Office가 있어야 열 수 있습니다 (${why})`);
         }
       }
       if (!done) {
-        const bytes = await readPath(path);
-        if (HTML_EXT.includes(ext)) await openHtml(bytes, ext, name, path);
-        else await openBytes(bytes, name, path);
+        const bytes = await readPath(path, cap);
+        fresh(seq);
+        if (HTML_EXT.includes(ext)) await openHtml(bytes, ext, name, path, seq, /인터넷/.test(why) ? "인터넷에서 받은 문서라 안전한 간이 보기로 열었습니다. 배치가 원본과 다를 수 있습니다." : null);
+        else await openBytes(bytes, name, path, seq);
       }
     }
-    $("toast").hidden = $("toast").textContent === "문서를 여는 중…" || $("toast").hidden;
+    if ($("toast").textContent === "문서를 여는 중…") $("toast").hidden = true;
     if (!PEEK) remember(path);
   } catch (e) {
+    if (e instanceof Stale) return;
     $("toast").hidden = true;
     if (PEEK) showInfo(name, `미리 볼 수 없습니다: ${e?.message ?? e}`);
     else toast(`열지 못했습니다: ${e?.message ?? e}`);
@@ -126,18 +140,20 @@ async function openPath(path) {
 
 async function openFileObject(file) {
   if (!file || !(await confirmDiscard())) return;
+  const seq = ++openSeq;
   const ext = extOf(file.name);
   try {
     if (MEDIA_EXT.includes(ext)) return openMedia(URL.createObjectURL(file), file.name, null);
     const bytes = new Uint8Array(await file.arrayBuffer());
-    if (HTML_EXT.includes(ext)) await openHtml(bytes, ext, file.name, null);
-    else await openBytes(bytes, file.name);
-  } catch (e) { toast(`열지 못했습니다: ${e?.message ?? e}`); }
+    if (HTML_EXT.includes(ext)) await openHtml(bytes, ext, file.name, null, seq);
+    else await openBytes(bytes, file.name, null, seq);
+  } catch (e) { if (!(e instanceof Stale)) toast(`열지 못했습니다: ${e?.message ?? e}`); }
 }
 
 /** 열려 있던 문서를 치우고 새 문서의 공통 상태를 잡는다. */
 function resetDoc(kind, name, path) {
   closeEditor(false); closeRegion();
+  if ($("dlg").open) $("dlg").dispatchEvent(new Event("cancel"));
   S.doc?.destroy();
   pageIO?.disconnect(); thumbIO?.disconnect();
   pagesEl.replaceChildren(); side.replaceChildren();
@@ -169,7 +185,7 @@ function askPassword(wrong) {
   });
 }
 
-async function openBytes(bytes, name, path = null) {
+async function openBytes(bytes, name, path = null, seq = ++openSeq) {
   const isPdf = new TextDecoder("latin1").decode(bytes.subarray(0, 1024)).includes("%PDF-");
   let doc = null, pages = [], locked = false;
   if (isPdf) {
@@ -181,13 +197,16 @@ async function openBytes(bytes, name, path = null) {
     task.onPassword = (update, reason) => {
       locked = true;
       $("toast").hidden = true;
+      // 미리보기 창은 초점이 없어 암호를 받을 수 없다. 뷰어에서 열도록 안내한다.
+      if (PEEK) { cancelled = true; task.destroy(); return; }
       askPassword(reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD).then((pw) => {
         if (pw == null) { cancelled = true; task.destroy(); } else update(pw);
       });
     };
     try { doc = await task.promise; }
-    catch { throw new Error(cancelled ? "암호 입력을 취소했습니다" : "PDF를 읽을 수 없습니다"); }
+    catch { throw new Error(cancelled ? (PEEK ? "암호가 걸린 PDF입니다. 편집(Enter)으로 열어 암호를 입력하세요" : "암호 입력을 취소했습니다") : "PDF를 읽을 수 없습니다"); }
     for (let i = 1; i <= doc.numPages; i++) {
+      if (seq !== openSeq) { doc.destroy(); throw new Stale(); }
       const pdfPage = await doc.getPage(i);
       const vp = pdfPage.getViewport({ scale: 1 });
       pages.push({ pdfPage, vp, w: vp.width, h: vp.height });
@@ -198,6 +217,7 @@ async function openBytes(bytes, name, path = null) {
     catch { throw new Error("지원하지 않는 파일입니다"); }
     pages.push({ bitmap, w: bitmap.width / BASE, h: bitmap.height / BASE });
   }
+  if (seq !== openSeq) { doc?.destroy(); throw new Stale(); }
 
   resetDoc(isPdf ? "pdf" : "image", name, path);
   Object.assign(S, { doc, bytes, locked });
@@ -210,8 +230,10 @@ async function openBytes(bytes, name, path = null) {
   if (!$("find").hidden) runFind();
 }
 
-async function openHtml(bytes, ext, name, path) {
-  const { html, note, raw } = await toHtml(bytes, ext);
+async function openHtml(bytes, ext, name, path, seq = ++openSeq, noteOverride = null) {
+  const { html, note: baseNote, raw } = await toHtml(bytes, ext);
+  fresh(seq);
+  const note = noteOverride ?? baseNote;
   resetDoc("html", name, path);
   const wide = ext === "xlsx" || ext === "xls" ? " wide" : "";
   const body = raw ? sanitize(html) : `<div class="sheet${wide}">${sanitize(html)}</div>`;
@@ -219,8 +241,9 @@ async function openHtml(bytes, ext, name, path) {
   frame.onload = () => {
     frame.contentWindow.addEventListener("keydown", onKey);
     frame.contentDocument.addEventListener("click", (e) => e.target.closest?.("a") && e.preventDefault());
+    frame.contentDocument.addEventListener("contextmenu", (e) => e.preventDefault());
   };
-  if (note && !PEEK) toast(note, 5000);
+  if (note && !PEEK) toast(note, 5000); else $("toast").hidden = true;
 }
 
 function openMedia(src, name, path) {
@@ -293,7 +316,7 @@ async function renderPage(p) {
   try {
     const task = await paintPage(p, cv.getContext("2d"), k);
     if (task) { p.task = task; await task.promise; }
-  } catch { return; }             // 취소됨
+  } catch { if (p.k === k) p.k = 0; return; }   // 취소됐거나 그리기 실패(다음에 다시 그린다)
   if (p.k !== k || !p.visible) return;
   p.task = null;
   p.cv.replaceWith(cv); p.cv = cv;
@@ -447,7 +470,7 @@ function drawOverlay(p) {
   const ctx = p.ov.getContext("2d");
   ctx.clearRect(0, 0, w, h);
   for (const hit of p.hits) {
-    ctx.fillStyle = hit === S.hits[S.hitIdx] ? "rgba(255,140,0,.5)" : "rgba(255,214,10,.4)";
+    ctx.fillStyle = hit.group === S.hits[S.hitIdx]?.group ? "rgba(255,140,0,.5)" : "rgba(255,214,10,.4)";
     ctx.fillRect(hit.x * k, hit.y * k, hit.w * k, hit.h * k);
   }
   drawAnnots(ctx, p.live ? [...p.annots, p.live] : p.annots, k, p.editing);
@@ -728,6 +751,7 @@ window.addEventListener("resize", placeIndicator);
 function editInMain() { if (T && S.path) T.core.invoke("open_in_main", { path: S.path }); }
 
 function onKey(e) {
+  if (e.key === "F5" || (e.key === "BrowserRefresh")) return e.preventDefault();   // 새로 고침하면 표시가 사라진다
   if ($("dlg").open) return;
   const ae = document.activeElement;
   const typing = /^(INPUT|TEXTAREA)$/.test(ae?.tagName) && ae.type !== "range" && !ae.readOnly;
@@ -797,7 +821,7 @@ async function ocrAll() {
       const { words } = await recognize(cv);
       if (token !== S.docToken) return;
       p.text = words.map((w) => ({ t: w.text, s: w.text.toLowerCase(), x: w.x / k, y: w.y / k, w: w.w / k, h: w.h / k }));
-      p.ocr = true; found += words.length;
+      p.ocr = true; p.index = null; found += words.length;
       p.tl?.remove(); p.tl = null;
       if (p.visible) buildTextLayer(p);
     }
@@ -874,21 +898,38 @@ function clearHits() {
   for (const p of S.pages) if (p.hits.length) { p.hits = []; drawOverlay(p); }
   $("findCount").textContent = "";
 }
+/** 쪽의 글자를 빈칸 없이 이어 붙인 문자열과, 각 글자가 어느 조각의 몇 번째인지의 표. */
+async function pageIndex(p) {
+  const items = await pageText(p);
+  if (p.index?.items === items) return p.index;
+  let str = ""; const map = [];
+  items.forEach((it, n) => { for (let i = 0; i < it.s.length; i++) if (/\S/.test(it.s[i])) { str += it.s[i]; map.push([n, i]); } });
+  return (p.index = { items, str, map });
+}
 async function runFind() {
   clearHits();
-  const q = $("findInput").value.trim().toLowerCase();
+  const q = $("findInput").value.toLowerCase().replace(/\s+/g, "");
   if (!q || S.kind === "html") return;
   const token = S.findToken;
   const hits = [];
   let blank = 0;
   for (const p of S.pages) {
-    const items = await pageText(p);
+    const { items, str, map } = await pageIndex(p);
     if (token !== S.findToken) return;
     if (!items.length && !p.ocr) blank++;
-    for (const it of items) {
-      for (let at = it.s.indexOf(q); at >= 0; at = it.s.indexOf(q, at + q.length)) {
-        const hit = { p, ...partRect(p, it, at / it.s.length, (at + q.length) / it.s.length) };
-        p.hits.push(hit); hits.push(hit);
+    for (let at = str.indexOf(q); at >= 0; at = str.indexOf(q, at + q.length)) {
+      // 찾은 구간을 조각별로 나눠 네모를 만든다. 같은 group이 한 건이다.
+      const group = {};
+      let first = true;
+      for (let c = at; c < at + q.length; ) {
+        const [n, i0] = map[c];
+        let i1 = i0;
+        while (c + 1 < at + q.length && map[c + 1][0] === n) { c++; i1 = map[c][1]; }
+        c++;
+        const it = items[n];
+        const hit = { p, group, first, ...partRect(p, it, i0 / it.s.length, (i1 + 1) / it.s.length) };
+        p.hits.push(hit); if (first) hits.push(hit);
+        first = false;
       }
     }
   }
@@ -1046,7 +1087,7 @@ if (T) {
   if (PEEK) {
     // 빠른 미리보기 창: 탐색기에서 고른 파일 경로를 받아 보여 준다.
     T.event.listen("peek-open", (ev) => openPath(ev.payload));
-    T.event.listen("peek-clear", () => resetDoc(null, "", null));
+    T.event.listen("peek-clear", () => { openSeq++; resetDoc(null, "", null); });
     T.core.invoke("peek_path").then((path) => path && openPath(path));
     win.onCloseRequested((ev) => { ev.preventDefault(); T.core.invoke("peek_hide"); });
   } else {
@@ -1059,15 +1100,17 @@ if (T) {
       closeEditor(true);
       if (!(await confirmDiscard())) ev.preventDefault();
     });
-    T.event.listen("open-file", (ev) => openPath(ev.payload));
-    T.core.invoke("initial_file").then((path) => path && openPath(path));
+    const takePending = () => T.core.invoke("initial_file").then((path) => path && openPath(path));
+    T.event.listen("open-file", takePending);
+    T.event.listen("quit-request", async () => { closeEditor(true); if (await confirmDiscard()) T.core.invoke("quit"); });
+    takePending();
   }
 } else {
   window.addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dragging"); });
   window.addEventListener("dragleave", () => document.body.classList.remove("dragging"));
   window.addEventListener("drop", (e) => { e.preventDefault(); document.body.classList.remove("dragging"); openFileObject(e.dataTransfer.files[0]); });
 }
-window.addEventListener("contextmenu", (e) => { if (!/^(INPUT|TEXTAREA)$/.test(e.target.tagName) && !e.target.closest?.(".textLayer")) e.preventDefault(); });
+window.addEventListener("contextmenu", (e) => { if (!/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) e.preventDefault(); });
 
 showRecent();
 setTool("hand");

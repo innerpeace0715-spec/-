@@ -2,9 +2,14 @@
 
 PDF와 이미지를 열고, 보고, 표시하는 Windows용 뷰어 (Tauri 2, Rust + JS).
 
-- 보기: 연속 스크롤, 축소판, 포인터 기준 확대(Ctrl+휠), 문서 내 찾기(Ctrl+F)
-- 표시: 펜(P), 형광펜(H), 지우개(E), 글자(T), 실행 취소/다시 실행
-- 저장: 표시를 원본 위에 덧그려 새 파일로 저장(Ctrl+S). PDF의 글자는 그대로 남는다.
+- 보기: PDF·이미지·워드·엑셀·파워포인트·한글·글 파일·동영상, 축소판, 포인터 기준 확대(Ctrl+휠), 찾기(Ctrl+F), 인쇄(Ctrl+P)
+- 표시: 펜(P), 형광펜(H), 지우개(E), 글자(T), 서명(G), 실행 취소/다시 실행, 표시를 입혀 저장(Ctrl+S)
+- 글자: 글자 선택·복사(V), 글자 인식(Ctrl+R), 영역 검색(Q)
+- 빠른 미리보기: 탐색기에서 파일을 고르고 스페이스. 트레이에서 켜고 끌 수 있다.
+
+## 설치 파일 받기
+
+[미리보기_2.1.0_x64-setup.exe](https://github.com/innerpeace0715-spec/-/raw/claude/dreamy-ptolemy-xx9ove/installer/%EB%AF%B8%EB%A6%AC%EB%B3%B4%EA%B8%B0_2.1.0_x64-setup.exe)
 
 ## 빌드
 
@@ -13,5 +18,5 @@ npm install
 npx tauri build
 ```
 
-Linux에서 Windows용으로 교차 빌드할 때는 `mingw-w64`, `nsis`, Rust 타깃 `x86_64-pc-windows-gnu`를 설치한 뒤
+Linux에서 Windows용으로 교차 빌드할 때는 `mingw-w64`, `nsis`, `libayatana-appindicator3-dev`, Rust 타깃 `x86_64-pc-windows-gnu`를 설치한 뒤
 `npx tauri build --target x86_64-pc-windows-gnu`를 쓴다. 설치 파일은 `installer/`에 둔다.

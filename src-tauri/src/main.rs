@@ -19,8 +19,16 @@ static PENDING: Mutex<Option<String>> = Mutex::new(None);
 pub static PEEK_PATH: Mutex<Option<String>> = Mutex::new(None);
 
 /// 파일 전체를 읽어 바이너리 그대로 돌려준다.
+/// `max`(바이트)보다 큰 파일은 읽지 않는다(미리보기에서 큰 파일을 통째로 올리지 않게).
 #[tauri::command(async)]
-fn read_file(path: String) -> Result<Response, String> {
+fn read_file(path: String, max: Option<u64>) -> Result<Response, String> {
+    let meta = std::fs::metadata(&path).map_err(|e| format!("{path}: {e}"))?;
+    if meta.is_dir() {
+        return Err("폴더입니다".into());
+    }
+    if max.is_some_and(|m| meta.len() > m) {
+        return Err(format!("파일이 너무 큽니다 ({} MB)", meta.len() / 1_048_576));
+    }
     std::fs::read(&path)
         .map(Response::new)
         .map_err(|e| format!("{path}: {e}"))
@@ -48,6 +56,12 @@ fn write_file(window: tauri::WebviewWindow, request: Request<'_>) -> Result<(), 
 #[tauri::command]
 fn initial_file() -> Option<String> {
     PENDING.lock().unwrap().take()
+}
+
+/// 화면 쪽에서 저장 여부를 확인한 뒤 부르는 진짜 끝내기.
+#[tauri::command]
+fn quit(app: AppHandle) {
+    app.exit(0);
 }
 
 /// 워드·엑셀·파워포인트 문서를 설치된 오피스로 PDF로 바꾸고 그 경로를 돌려준다.
@@ -100,18 +114,22 @@ fn file_arg<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
 /// 뷰어 창을 앞으로 가져오고(없으면 만들고) path가 있으면 그 파일을 연다.
 /// 창 만들기는 이벤트 처리기 안에서 하면 멈출 수 있어 별도 스레드에서 한다.
 pub fn show_main(app: &AppHandle, path: Option<String>) {
+    static BUSY: Mutex<()> = Mutex::new(());
     let app = app.clone();
     std::thread::spawn(move || {
+        let _one_at_a_time = BUSY.lock();
+        // 열 파일은 PENDING에 두고 화면 쪽이 initial_file로 가져간다.
+        // (창이 아직 뜨는 중이어도, 이미 떠 있어도 같은 길로 전달되어 놓치지 않는다.)
+        if path.is_some() {
+            *PENDING.lock().unwrap() = path;
+        }
         if let Some(w) = app.get_webview_window("main") {
-            if let Some(p) = path {
-                let _ = w.emit("open-file", p);
-            }
+            let _ = w.emit("open-file", ());
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
             return;
         }
-        *PENDING.lock().unwrap() = path;
         let _ = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
             .title("미리보기")
             .inner_size(1280.0, 820.0)
@@ -170,7 +188,14 @@ fn build_tray(app: &AppHandle, quick_on: bool, auto_on: bool) -> tauri::Result<(
                     let _ = auto_item.set_checked(al.is_enabled().unwrap_or(false));
                 }
             }
-            "quit" => app.exit(0),
+            // 뷰어 창이 떠 있으면 저장하지 않은 표시가 있는지 화면 쪽에서 확인하고 끝낸다.
+            "quit" => match app.get_webview_window("main") {
+                Some(w) => {
+                    let _ = w.show();
+                    let _ = w.emit("quit-request", ());
+                }
+                None => app.exit(0),
+            },
             _ => {}
         })
         .on_tray_icon_event(|tray, ev| {
@@ -198,7 +223,7 @@ fn main() {
             Some(vec!["--hidden"]),
         ))
         .invoke_handler(tauri::generate_handler![
-            read_file, write_file, initial_file, convert_office, peek_path, peek_hide, open_in_main
+            read_file, write_file, initial_file, quit, convert_office, peek_path, peek_hide, open_in_main
         ])
         .setup(|app| {
             let handle = app.handle().clone();

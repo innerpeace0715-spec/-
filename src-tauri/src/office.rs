@@ -28,33 +28,52 @@ pub fn to_pdf(path: &str) -> Result<String, String> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    // AutomationSecurity 3 = 매크로를 묻지 않고 모두 끔. 문서는 읽기 전용으로 연다.
-    let script = match ext.as_str() {
-        "doc" | "docx" => r#"$ErrorActionPreference='Stop'
-$a = New-Object -ComObject Word.Application
+    // 인터넷에서 받은 문서(영역 표시가 붙은 파일)는 오피스로 열지 않는다. 화면 쪽의 내장 간이 보기가 대신 쓰인다.
+    if std::fs::metadata(format!("{path}:Zone.Identifier")).is_ok() {
+        return Err("인터넷에서 받은 문서라 오피스로 열지 않았습니다".into());
+    }
+    // AutomationSecurity 3 = 매크로를 묻지 않고 모두 끔. 문서는 읽기 전용으로 열고,
+    // 암호 문서는 보이지 않는 암호 창에서 멈추지 않도록 틀린 암호를 줘서 바로 실패하게 한다.
+    // 새로 뜬 오피스 프로세스 번호를 .pid 파일에 적어 두어, 시간이 초과되면 그 프로세스만 끝낼 수 있게 한다.
+    let (proc_name, body) = match ext.as_str() {
+        "doc" | "docx" => ("WINWORD", r#"$a = New-Object -ComObject Word.Application
+Note-Pid
 try {
   $a.Visible = $false; $a.DisplayAlerts = 0; $a.AutomationSecurity = 3
-  $d = $a.Documents.Open($env:MB_IN, $false, $true, $false)
-  try { $d.ExportAsFixedFormat($env:MB_OUT, 17) } finally { $d.Close($false) }
-} finally { $a.Quit() }"#,
-        "xls" | "xlsx" => r#"$ErrorActionPreference='Stop'
-$a = New-Object -ComObject Excel.Application
+  try { $a.Options.UpdateLinksAtOpen = $false } catch {}
+  $d = $a.Documents.Open($env:MB_IN, $false, $true, $false, 'x')
+  try { $d.ExportAsFixedFormat($env:MB_TMP, 17) } finally { $d.Close($false) }
+} finally { $a.Quit() }"#),
+        "xls" | "xlsx" => ("EXCEL", r#"$a = New-Object -ComObject Excel.Application
+Note-Pid
 try {
-  $a.Visible = $false; $a.DisplayAlerts = $false; $a.AutomationSecurity = 3
-  $w = $a.Workbooks.Open($env:MB_IN, 0, $true)
-  try { $w.ExportAsFixedFormat(0, $env:MB_OUT) } finally { $w.Close($false) }
-} finally { $a.Quit() }"#,
-        // 파워포인트는 실행 중인 것에 붙으므로, 원래 열려 있던 발표가 있으면 프로그램을 끄지 않는다.
-        "ppt" | "pptx" => r#"$ErrorActionPreference='Stop'
-$a = New-Object -ComObject PowerPoint.Application
-$had = $a.Presentations.Count
+  $a.Visible = $false; $a.DisplayAlerts = $false; $a.AutomationSecurity = 3; $a.AskToUpdateLinks = $false
+  $w = $a.Workbooks.Open($env:MB_IN, 0, $true, [Type]::Missing, 'x')
+  try { $w.ExportAsFixedFormat(0, $env:MB_TMP) } finally { $w.Close($false) }
+} finally { $a.Quit() }"#),
+        // 파워포인트는 실행 중인 것에 붙으므로, 쓰던 파워포인트가 있으면 끄지 않고 보안 설정도 되돌린다.
+        "ppt" | "pptx" => ("POWERPNT", r#"$a = New-Object -ComObject PowerPoint.Application
+Note-Pid
+$had = $a.Presentations.Count; $sec = $a.AutomationSecurity
 try {
   $a.AutomationSecurity = 3
   $p = $a.Presentations.Open($env:MB_IN, -1, 0, 0)
-  try { $p.SaveAs($env:MB_OUT, 32) } finally { $p.Close() }
-} finally { if ($had -eq 0) { $a.Quit() } }"#,
+  try { $p.SaveAs($env:MB_TMP, 32) } finally { $p.Close() }
+} finally {
+  try { $a.AutomationSecurity = $sec } catch {}
+  if ($had -eq 0 -and $a.Presentations.Count -eq 0) { $a.Quit() }
+}"#),
         _ => return Err("오피스 문서가 아닙니다".into()),
     };
+    let script = format!(
+        r#"$ErrorActionPreference='Stop'
+$before = @(Get-Process {proc_name} -ErrorAction SilentlyContinue | ForEach-Object Id)
+function Note-Pid {{
+  $new = @(Get-Process {proc_name} -ErrorAction SilentlyContinue | ForEach-Object Id | Where-Object {{ $before -notcontains $_ }})
+  if ($new.Count -eq 1) {{ Set-Content -LiteralPath $env:MB_PID -Value $new[0] }}
+}}
+{body}"#
+    );
 
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     let mut h = DefaultHasher::new();
@@ -63,16 +82,25 @@ try {
     meta.modified().ok().hash(&mut h);
     let dir = cache_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let out = dir.join(format!("{:016x}.pdf", h.finish()));
+    let key = format!("{:016x}", h.finish());
+    let out = dir.join(format!("{key}.pdf"));
+    // 한 번에 하나씩만 변환한다(같은 문서를 동시에 바꾸다 덜 쓰인 파일을 읽는 일을 막는다).
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ONE.lock();
     if out.exists() {
         return Ok(out.to_string_lossy().into_owned());
     }
+    let tmp = dir.join(format!("{key}.part.pdf"));
+    let pid_file = dir.join(format!("{key}.pid"));
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(&pid_file);
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut child = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .env("MB_IN", path)
-        .env("MB_OUT", &out)
+        .env("MB_TMP", &tmp)
+        .env("MB_PID", &pid_file)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -80,19 +108,31 @@ try {
         .spawn()
         .map_err(|e| e.to_string())?;
     let start = Instant::now();
-    loop {
+    let result = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
-            Some(st) if st.success() && out.exists() => return Ok(out.to_string_lossy().into_owned()),
-            Some(_) => {
-                let _ = std::fs::remove_file(&out);
-                return Err("오피스로 변환하지 못했습니다".into());
+            Some(st) if st.success() && tmp.exists() => {
+                break std::fs::rename(&tmp, &out)
+                    .map(|_| out.to_string_lossy().into_owned())
+                    .map_err(|e| e.to_string());
             }
-            None if start.elapsed() > Duration::from_secs(90) => {
+            Some(_) => break Err("오피스로 변환하지 못했습니다".to_string()),
+            None if start.elapsed() > Duration::from_secs(60) => {
                 let _ = child.kill();
-                let _ = std::fs::remove_file(&out);
-                return Err("변환 시간이 너무 오래 걸립니다".into());
+                // 이 변환을 위해 새로 뜬 오피스만 끝낸다(사용자가 쓰던 오피스는 번호가 적히지 않는다).
+                if let Ok(pid) = std::fs::read_to_string(&pid_file) {
+                    if let Ok(pid) = pid.trim().parse::<u32>() {
+                        let _ = Command::new("taskkill")
+                            .args(["/PID", &pid.to_string(), "/F"])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .status();
+                    }
+                }
+                break Err("변환 시간이 너무 오래 걸립니다".to_string());
             }
             None => std::thread::sleep(Duration::from_millis(120)),
         }
-    }
+    };
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(&pid_file);
+    result
 }
