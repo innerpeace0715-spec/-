@@ -28,7 +28,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_ListItemControlTypeId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
+    GetAsyncKeyState, MapVirtualKeyW, SendInput, MAPVK_VK_TO_VSC, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
     VK_RIGHT, VK_RWIN, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
@@ -37,7 +37,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, FindWindowExW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetGUIThreadInfo, GetMessageW, GetParent, GetSystemMetrics, GetWindowThreadProcessId, SetWindowPos,
+    GetGUIThreadInfo, GetMessageW, GetParent, GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, SetWindowPos,
     SetWindowsHookExW, ShowWindow, TranslateMessage, WindowFromPoint, GA_ROOT, GUITHREADINFO, HWND_TOPMOST,
     KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL,
@@ -216,12 +216,19 @@ fn explorer_ready(log: bool) -> Ready {
         if in_file_list(gi.hwndFocus) {
             return Ready::Yes(fg);
         }
-        // 초점이 목록 밖(도구 모음·폴더 나무·새 방식 영역)에 있거나 알 수 없을 때도 일단 받아서,
-        // 뒤에서 입력 칸인지 확인한다. 입력 칸이거나 보여 줄 파일이 없으면 키를 그대로 돌려준다.
+        // 초점이 목록 밖에 있을 때. 주소창·검색창 같은 새 방식 입력 영역일 수 있으면(글자를 치는 중일 수 있다)
+        // 커서가 파일 목록 위에 있거나 미리보기가 떠 있을 때만 받는다. 그 밖의 곳(폴더 나무, 초점 없음 등)은 받는다.
+        // 받은 뒤에는 뒤에서 입력 칸인지 확인하고, 입력 칸이거나 보여 줄 파일이 없으면 키를 그대로 돌려준다.
+        let input_like = focus_class.contains("InputSite") || focus_class.contains("TextBox") || focus_class.contains("Search");
+        let take = !input_like || VISIBLE.load(Ordering::Relaxed) || cursor_over_list(fg);
         if log {
-            send(Msg::Log(format!("초점이 목록 밖: {focus_class}")));
+            send(Msg::Log(format!("초점이 목록 밖: {focus_class} → {}", if take { "확인 후 처리" } else { "통과" })));
         }
-        Ready::Maybe(fg)
+        if take {
+            Ready::Maybe(fg)
+        } else {
+            Ready::No
+        }
     }
 }
 
@@ -241,7 +248,14 @@ fn focus_is_input() -> bool {
 fn replay_key(vk: u32) {
     let key = |flags| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk as u16), dwFlags: flags, ..Default::default() } },
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk as u16),
+                wScan: unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) } as u16,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
     };
     unsafe {
         SendInput(&[key(Default::default()), key(KEYEVENTF_KEYUP)], std::mem::size_of::<INPUT>() as i32);
@@ -317,6 +331,7 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
     }
     let mut shown: Option<String> = None; // 지금 보여 주는 파일
     let mut last_sel: Option<String> = None; // 마지막으로 본 탐색기 선택
+    let mut shown_at = std::time::Instant::now();
     loop {
         // 미리보기가 떠 있는 동안에는 탐색기 선택이 바뀌었는지(마우스로 다른 파일을 고른 경우) 주기적으로 본다.
         let msg = if VISIBLE.load(Ordering::SeqCst) {
@@ -344,7 +359,20 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
         match msg {
             Msg::Maybe(..) => {}
             Msg::Toggle(fg, vk) => {
+                // 표시 상태는 실제 창을 보고 판단한다(창이 다른 경로로 닫혔을 수 있다).
+                let really = app
+                    .get_webview_window("peek")
+                    .and_then(|w| w.hwnd().ok())
+                    .map(|h| unsafe { IsWindowVisible(HWND(h.0 as _)).as_bool() })
+                    .unwrap_or(false);
+                if VISIBLE.load(Ordering::SeqCst) && !really {
+                    VISIBLE.store(false, Ordering::SeqCst);
+                }
                 if VISIBLE.load(Ordering::SeqCst) {
+                    // 방금 띄운 직후에 밀려 들어온 같은 키는 무시한다(뜨자마자 닫히지 않게).
+                    if shown_at.elapsed() < Duration::from_millis(400) {
+                        continue;
+                    }
                     hide(&app);
                     shown = None;
                     continue;
@@ -369,6 +397,7 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                         log(&format!("미리보기 표시 ({})", if hovered.is_some() { "커서 아래 파일" } else { "고른 파일" }));
                         show(&app, &path);
                         shown = Some(path);
+                        shown_at = std::time::Instant::now();
                         last_sel = selected;
                     }
                     None => {
@@ -421,7 +450,7 @@ pub fn log_path() -> std::path::PathBuf {
 }
 
 /// 문제가 생겼을 때 원인을 찾기 위한 짧은 기록(%TEMP%\miribogi-quick.log). 누른 글자는 기록하지 않는다.
-fn log(s: &str) {
+pub fn log(s: &str) {
     let path = std::env::temp_dir().join("miribogi-quick.log");
     if std::fs::metadata(&path).map(|m| m.len() > 200_000).unwrap_or(false) {
         let _ = std::fs::remove_file(&path);
@@ -499,7 +528,32 @@ fn hovered_path(fg: HWND, selected: Option<&str>) -> windows::core::Result<Optio
             }
         }
         let Some(name) = name.filter(|n| !n.is_empty()) else { return Ok(None) };
+        let matches = |path: &str| {
+            let file = std::path::Path::new(path);
+            file.file_name().and_then(|s| s.to_str()) == Some(name.as_str()) || file.file_stem().and_then(|s| s.to_str()) == Some(name.as_str())
+        };
+        // 빠른 길: 폴더를 직접 읽어 같은 이름의 파일을 찾는다(탐색기에 하나씩 물어보는 것보다 훨씬 빠르다).
+        // 고른 파일이 있으면 그 폴더가, 없으면 목록의 첫 항목이 있는 폴더가 지금 보는 폴더다.
         let Some(folder) = folder_view(fg)? else { return Ok(None) };
+        let dir = selected.map(str::to_string).or_else(|| {
+            let first: IShellItemArray = folder.Items(SVGIO_ALLVIEW).ok()?;
+            item_path(&first, 0)
+        });
+        if let Some(dir) = dir.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                let mut local: Vec<String> = Vec::new();
+                for e in rd.flatten().take(50_000) {
+                    let path = e.path().to_string_lossy().into_owned();
+                    if matches(&path) {
+                        local.push(path);
+                    }
+                }
+                if local.len() == 1 {
+                    return Ok(local.pop());
+                }
+            }
+        }
+        // 이름이 같은 파일이 여럿이거나(확장자 숨김) 실제 폴더가 아닌 곳(검색 결과 등): 탐색기에 화면 순서대로 물어본다.
         // 화면에 보이는 순서대로 받는다(이름이 같은 파일을 화면 순서로 가려내기 위해).
         let items: IShellItemArray = folder.Items(_SVGIO(SVGIO_ALLVIEW.0 | SVGIO_FLAG_VIEWORDER.0))?;
         let count = items.GetCount()?.min(20_000);

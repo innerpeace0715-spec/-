@@ -105,7 +105,15 @@ fn set_hotkey(app: AppHandle, which: String, key: u32) -> Result<(), String> {
     // 조합 키 규칙: Win은 쓰지 않는다. 화면 어디서나 쓰는 서클 투 서치는 Ctrl이 꼭 있어야 하고,
     // 빠른 미리보기는 키 하나만 쓰거나 Ctrl을 포함해야 한다(Shift·Alt만 쓰면 글자 입력이나 메뉴와 부딪힌다).
     let (vk, mods) = (key & 0xffff, key >> 16);
-    if vk == 0 || vk == 0x1b || mods & !7 != 0 || (which == "circle" && mods & 1 == 0) || (which == "quick" && mods != 0 && mods & 1 == 0) {
+    // 화면 어디서나 쓰는 키는 다른 프로그램의 Ctrl+C 같은 단축키를 가로채지 않도록 Ctrl+Shift나 Ctrl+Alt가 있어야 한다.
+    // 빠른 미리보기 키를 조합 없이 쓸 때는 글자·숫자·Enter·Tab·Backspace를 받지 않는다(탐색기에서 글자로 파일 찾기를 막지 않게).
+    let plain_bad = mods == 0 && (matches!(vk, 0x08 | 0x09 | 0x0d) || (0x30..=0x5a).contains(&vk));
+    if vk == 0
+        || vk == 0x1b
+        || mods & !7 != 0
+        || (which == "circle" && (mods & 1 == 0 || mods & 6 == 0))
+        || (which == "quick" && ((mods != 0 && mods & 1 == 0) || plain_bad))
+    {
         return Err("사용할 수 없는 단축키입니다.".into());
     }
     let mut s = load_settings(&app);
@@ -254,6 +262,10 @@ fn build_tray(app: &AppHandle, quick_on: bool, auto_on: bool) -> tauri::Result<(
                 let ok = if on { al.enable() } else { al.disable() }.is_ok();
                 if !ok {
                     let _ = auto_item.set_checked(al.is_enabled().unwrap_or(false));
+                } else {
+                    let mut s = load_settings(app);
+                    s["auto"] = on.into();
+                    save_settings(app, &s);
                 }
             }
             "log" => {
@@ -289,6 +301,9 @@ fn build_tray(app: &AppHandle, quick_on: bool, auto_on: bool) -> tauri::Result<(
 }
 
 fn main() {
+    // 예기치 않게 죽으면 원인을 진단 로그에 남긴다.
+    #[cfg(windows)]
+    std::panic::set_hook(Box::new(|info| quick::log(&format!("오류로 종료: {info}"))));
     tauri::Builder::default()
         // 이미 실행 중이면(트레이 대기 포함) 새로 띄우지 않고 기존 프로그램이 파일을 연다.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -316,6 +331,11 @@ fn main() {
                 s["installed"] = true.into();
                 s["quick"] = quick_on.into();
                 save_settings(&handle, &s);
+            }
+            // 새 버전을 덮어 설치하면 설치 프로그램이 시작 프로그램 등록을 지운다.
+            // 사용자가 끄지 않았다면(설정에 남겨 둔 값) 다시 등록한다.
+            if s["auto"].as_bool().unwrap_or(true) && !handle.autolaunch().is_enabled().unwrap_or(false) {
+                let _ = handle.autolaunch().enable();
             }
             let auto_on = handle.autolaunch().is_enabled().unwrap_or(false);
             build_tray(&handle, quick_on, auto_on)?;

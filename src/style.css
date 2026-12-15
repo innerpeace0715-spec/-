@@ -125,6 +125,7 @@ body::before {
 #eraseMode .tb { min-width: 0; padding: 0 12px; }
 #eraseMode .tb.on { background: var(--lens); box-shadow: 0 1px 4px rgba(0, 0, 0, .14), inset 0 1px 0 var(--edge); color: var(--accent); font-weight: 600; }
 #tip {
+  inset: auto; margin: 0; overflow: visible;
   position: fixed; z-index: 50; max-width: 280px; padding: 6px 11px; border-radius: 11px; font-size: 12px; line-height: 1.4; pointer-events: none;
   color: var(--text); background: var(--glass-strong); border: 1px solid var(--hair); box-shadow: 0 6px 20px rgba(0, 0, 0, .18);
   -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%);

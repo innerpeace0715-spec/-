@@ -3,15 +3,15 @@
 PDF와 이미지를 열고, 보고, 표시하는 Windows용 뷰어 (Tauri 2, Rust + JS).
 
 - 보기: PDF·이미지·워드·엑셀·파워포인트·한글·글 파일·동영상, 축소판, 포인터 기준 확대(Ctrl+휠), 찾기(Ctrl+F), 인쇄(Ctrl+P)
-- 표시: 펜(P), 형광펜(H), 지우개(E), 글자(T), 서명(G), 실행 취소/다시 실행, 표시를 입혀 저장(Ctrl+S)
+- 표시: 펜(P), 형광펜(H), 지우개(E, 획/픽셀), 텍스트(T), 서명(G), 실행 취소/다시 실행, 표시를 입혀 저장(Ctrl+S)
 - 글자: 글자 선택·복사(V), 글자 인식(Ctrl+R, Windows 글자 인식 우선), 서클 투 서치(Q, 동그라미로 둘러 글자 읽기·검색)
 - 빠른 미리보기: 탐색기에서 파일에 커서를 올리거나 고르고 스페이스. 트레이에서 켜고 끌 수 있다.
 - 화면 서클 투 서치: Ctrl+Shift+Space로 화면을 찍어 바로 둘러 검색
-- 단축키 설정: Ctrl+, 에서 도구 키와 전역 키를 바꿀 수 있다.
+- 단축키: Ctrl+, 에서 도구·메뉴(열기, 저장, 창 닫기 Ctrl+W, 전체 화면 F11, 메인 창으로 전환 Ctrl+M 등)·전역 키를 자판 그림으로 바꿀 수 있다.
 
 ## 설치 파일 받기
 
-[미리보기_2.2.0_x64-setup.exe](https://github.com/innerpeace0715-spec/-/raw/claude/dreamy-ptolemy-xx9ove/installer/%EB%AF%B8%EB%A6%AC%EB%B3%B4%EA%B8%B0_2.2.0_x64-setup.exe)
+[미리보기_2.3.0_x64-setup.exe](https://github.com/innerpeace0715-spec/-/raw/claude/dreamy-ptolemy-xx9ove/installer/%EB%AF%B8%EB%A6%AC%EB%B3%B4%EA%B8%B0_2.3.0_x64-setup.exe)
 
 ## 빌드
 

@@ -29,11 +29,14 @@ pub fn to_pdf(_path: &str, _slot: usize) -> Result<String, String> {
 
 #[cfg(windows)]
 pub fn to_pdf(path: &str, slot: usize) -> Result<String, String> {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, Ordering};
     // 창마다 가장 최근 요청 번호. 미리보기에서 문서를 빠르게 넘길 때 밀린 변환은 건너뛴다.
     static LATEST: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
     // 설치되어 있지 않은 것으로 확인된 오피스 프로그램(워드, 엑셀, 파워포인트). 다시 시도하지 않는다.
-    static MISSING: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+    // 값은 확인한 시각(초). 나중에 설치했거나 잠깐의 오류였을 수 있으므로 10분이 지나면 다시 시도한다.
+    static MISSING: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let missing = |i: usize| { let t = MISSING[i].load(Ordering::Relaxed); t != 0 && now().saturating_sub(t) < 600 };
     let slot = slot.min(1);
     let turn = LATEST[slot].fetch_add(1, Ordering::SeqCst) + 1;
     use std::collections::hash_map::DefaultHasher;
@@ -85,7 +88,7 @@ try {
         _ => return Err("오피스 문서가 아닙니다".into()),
     };
     let app_idx = match proc_name { "WINWORD" => 0, "EXCEL" => 1, _ => 2 };
-    if MISSING[app_idx].load(Ordering::Relaxed) {
+    if missing(app_idx) {
         return Err("Office가 설치되어 있지 않음".into());
     }
     let script = format!(
@@ -120,7 +123,7 @@ function Note-Pid {{
     if LATEST[slot].load(Ordering::SeqCst) != turn {
         return Err("다른 문서를 여는 중이라 건너뛰었습니다".into());
     }
-    if MISSING[app_idx].load(Ordering::Relaxed) {
+    if missing(app_idx) {
         return Err("Office가 설치되어 있지 않음".into());
     }
     let tmp = dir.join(format!("{key}.part.pdf"));
@@ -150,7 +153,7 @@ function Note-Pid {{
             }
             Some(st) => {
                 if st.code() == Some(3) {
-                    MISSING[app_idx].store(true, Ordering::Relaxed);
+                    MISSING[app_idx].store(now().max(1), Ordering::Relaxed);
                 }
                 break Err("변환 실패".to_string());
             }
