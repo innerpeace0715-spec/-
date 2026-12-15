@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod office;
+mod winocr;
 #[cfg(windows)]
 mod quick;
 
@@ -69,6 +70,58 @@ fn quit(app: AppHandle) {
 fn convert_office(path: String) -> Result<String, String> {
     office::to_pdf(&path)
 }
+
+/// 그림(PNG 본문)의 글자를 Windows 글자 인식으로 읽는다.
+#[tauri::command(async)]
+fn ocr_image(request: Request<'_>) -> Result<serde_json::Value, String> {
+    let InvokeBody::Raw(data) = request.body() else {
+        return Err("그림 본문이 필요합니다".into());
+    };
+    winocr::recognize(data)
+}
+
+/// 단축키 설정 화면용: 지금 설정을 돌려준다.
+#[tauri::command]
+fn get_hotkeys(app: AppHandle) -> serde_json::Value {
+    let s = load_settings(&app);
+    serde_json::json!({
+        "quick": s["quick_key"].as_u64().unwrap_or(DEFAULT_QUICK_KEY as u64),
+        "circle": s["circle_key"].as_u64().unwrap_or(DEFAULT_CIRCLE_KEY as u64),
+    })
+}
+
+/// 전역 단축키를 바꾼다. key = 가상 키 코드 | (Ctrl 1, Alt 2, Shift 4, Win 8) << 16.
+#[tauri::command]
+fn set_hotkey(app: AppHandle, which: String, key: u32) -> Result<(), String> {
+    let field = match which.as_str() {
+        "quick" => "quick_key",
+        "circle" => "circle_key",
+        _ => return Err("알 수 없는 단축키".into()),
+    };
+    let mut s = load_settings(&app);
+    s[field] = key.into();
+    save_settings(&app, &s);
+    #[cfg(windows)]
+    quick::set_keys(
+        s["quick_key"].as_u64().unwrap_or(DEFAULT_QUICK_KEY as u64) as u32,
+        s["circle_key"].as_u64().unwrap_or(DEFAULT_CIRCLE_KEY as u64) as u32,
+    );
+    Ok(())
+}
+
+/// 단축키를 새로 정하는 동안에는 전역 단축키가 먼저 반응하지 않게 잠시 멈춘다.
+#[tauri::command]
+fn hotkeys_pause(on: bool) {
+    #[cfg(windows)]
+    quick::pause(on);
+    #[cfg(not(windows))]
+    let _ = on;
+}
+
+/// 스페이스
+const DEFAULT_QUICK_KEY: u32 = 0x20;
+/// Ctrl+Shift+스페이스
+const DEFAULT_CIRCLE_KEY: u32 = 0x20 | (5 << 16);
 
 #[tauri::command]
 fn peek_path() -> Option<String> {
@@ -223,7 +276,8 @@ fn main() {
             Some(vec!["--hidden"]),
         ))
         .invoke_handler(tauri::generate_handler![
-            read_file, write_file, initial_file, quit, convert_office, peek_path, peek_hide, open_in_main
+            read_file, write_file, initial_file, quit, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
+            peek_path, peek_hide, open_in_main
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -242,7 +296,12 @@ fn main() {
             build_tray(&handle, quick_on, auto_on)?;
 
             #[cfg(windows)]
-            quick::start(handle.clone(), quick_on);
+            quick::start(
+                handle.clone(),
+                quick_on,
+                s["quick_key"].as_u64().unwrap_or(DEFAULT_QUICK_KEY as u64) as u32,
+                s["circle_key"].as_u64().unwrap_or(DEFAULT_CIRCLE_KEY as u64) as u32,
+            );
 
             let args: Vec<String> = std::env::args().collect();
             if !args.iter().any(|a| a == "--hidden") {

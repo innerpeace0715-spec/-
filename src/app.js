@@ -26,7 +26,10 @@ const S = {
   undo: [], redo: [], dirty: false,
   cfg: { pen: { color: "#e5484d", width: 3 }, hl: { color: "#ffd60a", width: 14 }, text: { color: "#1b1b1b", width: 6 } },
   hits: [], hitIdx: -1, findToken: 0, docToken: 0,
+  keys: { hand: "v", pen: "p", hl: "h", eraser: "e", text: "t", sign: "g", region: "q" },
 };
+const TOOL_LABEL = { hand: "선택(글자 고르기·복사)", pen: "펜", hl: "형광펜", eraser: "지우개", text: "글자 넣기", sign: "서명", region: "서클 투 서치" };
+try { Object.assign(S.keys, JSON.parse(localStorage.getItem("keys") ?? "{}")); } catch {}
 window.__app = S; // 시험 스크립트용
 if (PEEK) document.body.classList.add("peek", "noside");
 
@@ -109,16 +112,26 @@ async function openPath(path) {
     } else {
       let done = false, why = "";
       if (OFFICE_EXT.includes(ext)) {
-        toast("문서를 여는 중…", 0);
-        try {
-          const pdf = await T.core.invoke("convert_office", { path });
-          fresh(seq);
-          await openBytes(await readPath(pdf), name, path, seq);
+        const quick = HTML_EXT.includes(ext);
+        const conv = T.core.invoke("convert_office", { path }).then((pdf) => ({ pdf }), (e) => ({ err: String(e?.message ?? e) }));
+        // 전에 바꿔 둔 결과가 있으면 곧바로 온다. 아니면 기다리지 않고 간이 보기부터 띄운다.
+        let r = await Promise.race([conv, new Promise((res) => setTimeout(() => res(null), quick ? 150 : 2 ** 30))]);
+        fresh(seq);
+        if (!r) {
+          await openHtml(await readPath(path, cap), ext, name, path, seq, "먼저 간이 보기로 열었습니다. 원본 배치로 바꾸는 중…", 0);
           done = true;
-        } catch (e) {
-          if (e instanceof Stale) throw e;
-          why = String(e?.message ?? e);
-          if (!HTML_EXT.includes(ext)) throw new Error(/인터넷/.test(why) ? why : `이 형식은 Microsoft Office가 있어야 열 수 있습니다 (${why})`);
+          r = await conv;
+          fresh(seq);
+        }
+        if (r.pdf) {
+          await openBytes(await readPath(r.pdf), name, path, seq);
+          $("toast").hidden = true;
+          done = true;
+        } else {
+          why = r.err;
+          if (!quick) throw new Error(/인터넷/.test(why) ? why : `이 형식은 Microsoft Office가 있어야 열 수 있습니다 (${why})`);
+          if (done && !PEEK) toast(/인터넷/.test(why) ? "인터넷에서 받은 문서라 안전한 간이 보기로 보여 줍니다." : "오피스로 바꾸지 못해 간이 보기로 보여 줍니다. 배치가 원본과 다를 수 있습니다.", 5000);
+          else if (done) $("toast").hidden = true;
         }
       }
       if (!done) {
@@ -128,6 +141,7 @@ async function openPath(path) {
         else await openBytes(bytes, name, path, seq);
       }
     }
+    if (/miribogi-screen\.bmp$/i.test(path)) return startScreenSearch();
     if ($("toast").textContent === "문서를 여는 중…") $("toast").hidden = true;
     if (!PEEK) remember(path);
   } catch (e) {
@@ -170,6 +184,18 @@ function resetDoc(kind, name, path) {
   setDirty(false); updateButtons();
 }
 
+/** 화면 전체를 찍은 그림이 열렸을 때: 창을 키우고 바로 서클 투 서치를 시작한다. */
+async function startScreenSearch() {
+  S.name = "화면에서 찾기"; $("docName").textContent = S.name; setDirty(false);
+  document.body.classList.add("noside");
+  try { await T.window.getCurrentWindow().maximize(); } catch {}
+  await new Promise((r) => setTimeout(r, 120));
+  const p = S.pages[0];
+  setZoom(Math.min(fitZoom(), (viewer.clientHeight - 84 - 28) / (p.h * BASE)));
+  await setTool("region");
+  toast("찾고 싶은 곳에 동그라미를 그리세요", 5000);
+}
+
 function showInfo(name, msg) {
   resetDoc(null, name, null);
   $("infoName").textContent = name; $("infoMsg").textContent = msg;
@@ -205,12 +231,9 @@ async function openBytes(bytes, name, path = null, seq = ++openSeq) {
     };
     try { doc = await task.promise; }
     catch { throw new Error(cancelled ? (PEEK ? "암호가 걸린 PDF입니다. 편집(Enter)으로 열어 암호를 입력하세요" : "암호 입력을 취소했습니다") : "PDF를 읽을 수 없습니다"); }
-    for (let i = 1; i <= doc.numPages; i++) {
-      if (seq !== openSeq) { doc.destroy(); throw new Stale(); }
-      const pdfPage = await doc.getPage(i);
-      const vp = pdfPage.getViewport({ scale: 1 });
-      pages.push({ pdfPage, vp, w: vp.width, h: vp.height });
-    }
+    // 첫 쪽만 읽고 바로 보여 준다. 나머지 쪽은 첫 쪽 크기로 자리를 잡아 두고 필요할 때 읽는다(ensurePage).
+    const first = await doc.getPage(1), vp = first.getViewport({ scale: 1 });
+    for (let i = 0; i < doc.numPages; i++) pages.push({ pdfPage: i ? null : first, vp: i ? null : vp, w: vp.width, h: vp.height });
   } else {
     let bitmap;
     try { bitmap = await createImageBitmap(new Blob([bytes])); }
@@ -228,9 +251,28 @@ async function openBytes(bytes, name, path = null, seq = ++openSeq) {
   viewer.scrollTo(0, 0);
   updateCurrent(); placeIndicator();
   if (!$("find").hidden) runFind();
+  // 쪽 크기가 서로 다른 문서를 위해 나머지 쪽 정보를 뒤에서 차례로 읽어 둔다.
+  if (doc) (async () => { for (const p of S.pages) { if (S.doc !== doc) return; try { await ensurePage(p); } catch { return; } } })();
 }
 
-async function openHtml(bytes, ext, name, path, seq = ++openSeq, noteOverride = null) {
+/** 쪽 정보를 아직 안 읽었으면 읽는다. 실제 크기가 자리 잡아 둔 크기와 다르면 고친다. */
+function ensurePage(p) {
+  if (p.pdfPage || p.bitmap) return p;
+  const doc = S.doc;
+  return (p.loading ??= doc.getPage(p.i + 1).then((pg) => {
+    const vp = pg.getViewport({ scale: 1 });
+    p.pdfPage = pg; p.vp = vp;
+    if (S.doc === doc && (Math.abs(vp.width - p.w) > 0.5 || Math.abs(vp.height - p.h) > 0.5)) {
+      p.w = vp.width; p.h = vp.height; p.k = 0;
+      p.el.style.width = p.w * scale() + "px"; p.el.style.height = p.h * scale() + "px";
+      p.thumb.firstChild.style.height = Math.round((132 * p.h) / p.w) + "px";
+      if (p.visible) queueMicrotask(() => { renderPage(p); drawOverlay(p); });
+    }
+    return p;
+  }));
+}
+
+async function openHtml(bytes, ext, name, path, seq = ++openSeq, noteOverride = null, noteMs = 5000) {
   const { html, note: baseNote, raw } = await toHtml(bytes, ext);
   fresh(seq);
   const note = noteOverride ?? baseNote;
@@ -243,7 +285,7 @@ async function openHtml(bytes, ext, name, path, seq = ++openSeq, noteOverride = 
     frame.contentDocument.addEventListener("click", (e) => e.target.closest?.("a") && e.preventDefault());
     frame.contentDocument.addEventListener("contextmenu", (e) => e.preventDefault());
   };
-  if (note && !PEEK) toast(note, 5000); else $("toast").hidden = true;
+  if (note && !PEEK) toast(note, noteMs); else $("toast").hidden = true;
 }
 
 function openMedia(src, name, path) {
@@ -292,12 +334,14 @@ const capK = (p, k) => Math.min(k, Math.sqrt(MAX_PIXELS / (p.w * p.h)));
 const pixelRatio = (p) => capK(p, scale() * (window.devicePixelRatio || 1));
 
 async function paintPage(p, ctx, k) {
+  await ensurePage(p);
   if (p.bitmap) { ctx.drawImage(p.bitmap, 0, 0, ctx.canvas.width, ctx.canvas.height); return null; }
   return p.pdfPage.render({ canvasContext: ctx, viewport: p.pdfPage.getViewport({ scale: k }) });
 }
 
 /** 쪽 전체를 새 캔버스에 그린다(인쇄·글자 인식·그림 저장용). */
 async function renderFull(p, k, { annots = false, white = false } = {}) {
+  await ensurePage(p);
   k = capK(p, k);
   const cv = el("canvas", { width: Math.max(1, Math.round(p.w * k)), height: Math.max(1, Math.round(p.h * k)) });
   const ctx = cv.getContext("2d");
@@ -341,6 +385,7 @@ async function buildTextLayer(p) {
         div.append(span);
       }
     } else {
+      await ensurePage(p);
       await new pdfjs.TextLayer({ textContentSource: await p.pdfPage.getTextContent(), container: div, viewport: p.vp }).render();
     }
   } catch {}
@@ -353,6 +398,7 @@ function freePage(p) {
 }
 
 async function renderThumb(p) {
+  try { await ensurePage(p); } catch { return; }
   const cv = p.thumb.firstChild;
   const k = (132 / p.w) * Math.min(window.devicePixelRatio || 1, 2);
   cv.width = Math.round(p.w * k); cv.height = Math.round(p.h * k);
@@ -376,7 +422,8 @@ function applyLayout() {
 function fitZoom() {
   if (S.kind === "html") return 1;
   const maxW = Math.max(...S.pages.map((p) => p.w));
-  return (viewer.clientWidth - 48 - 16) / (maxW * BASE);
+  const pad = parseFloat(getComputedStyle(viewer).paddingLeft) || 0;
+  return (viewer.clientWidth - pad - 48 - 16) / (maxW * BASE);
 }
 
 function setZoom(z, anchor) {
@@ -474,6 +521,17 @@ function drawOverlay(p) {
     ctx.fillRect(hit.x * k, hit.y * k, hit.w * k, hit.h * k);
   }
   drawAnnots(ctx, p.live ? [...p.annots, p.live] : p.annots, k, p.editing);
+  if (p.lasso?.length > 1) {
+    const dpr = window.devicePixelRatio || 1;
+    ctx.save();
+    ctx.lineCap = ctx.lineJoin = "round"; ctx.lineWidth = 4 * dpr;
+    ctx.shadowColor = "rgba(120,90,255,.9)"; ctx.shadowBlur = 14 * dpr;
+    const g = ctx.createLinearGradient(0, 0, w, h);
+    g.addColorStop(0, "#4c8dff"); g.addColorStop(.5, "#a970ff"); g.addColorStop(1, "#ff6fb1");
+    ctx.strokeStyle = g;
+    strokePath(ctx, p.lasso, (q) => q[0] * k, (q) => q[1] * k);
+    ctx.restore();
+  }
   if (p.rect) {
     const r = p.rect, dpr = window.devicePixelRatio || 1;
     ctx.fillStyle = "rgba(0,95,184,.10)"; ctx.fillRect(r.x * k, r.y * k, r.w * k, r.h * k);
@@ -546,9 +604,8 @@ pagesEl.addEventListener("pointerdown", (e) => {
     eraseAt(p, e);
   } else if (tool === "region") {
     closeRegion();
-    const [x, y] = toPage(p, e);
-    drag = { tool, p, x, y };
-    p.rect = { x, y, w: 0, h: 0 };
+    drag = { tool, p };
+    p.lasso = [toPage(p, e)];
   } else if (tool === "sign") {
     e.preventDefault();
     placeSignature(p, toPage(p, e));
@@ -571,9 +628,8 @@ pagesEl.addEventListener("pointermove", (e) => {
   if (drag.tool === "eraser") {
     eraseAt(p, e);
   } else if (drag.tool === "region") {
-    const [x, y] = toPage(p, e);
-    p.rect = { x: clamp(Math.min(x, drag.x), 0, p.w), y: clamp(Math.min(y, drag.y), 0, p.h), w: 0, h: 0 };
-    p.rect.w = clamp(Math.max(x, drag.x), 0, p.w) - p.rect.x; p.rect.h = clamp(Math.max(y, drag.y), 0, p.h) - p.rect.y;
+    const q = toPage(p, e);
+    p.lasso.push([clamp(q[0], 0, p.w), clamp(q[1], 0, p.h)]);
     drawOverlay(p);
   } else {
     const pts = p.live.pts;
@@ -595,8 +651,13 @@ function endDrag() {
     const after = d.p.annots; d.p.annots = d.before;
     commit(d.p, after);
   } else if (d.tool === "region") {
-    if (d.p.rect.w * scale() < 6 || d.p.rect.h * scale() < 6) { d.p.rect = null; drawOverlay(d.p); }
-    else readRegion(d.p);
+    // 그린 모양을 감싸는 네모(조금 여유를 둔다)를 찾을 곳으로 삼는다.
+    const pts = d.p.lasso; d.p.lasso = null;
+    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]), m = 3 / scale();
+    const x = clamp(Math.min(...xs) - m, 0, d.p.w), y = clamp(Math.min(...ys) - m, 0, d.p.h);
+    const r = { x, y, w: clamp(Math.max(...xs) + m, 0, d.p.w) - x, h: clamp(Math.max(...ys) + m, 0, d.p.h) - y };
+    if (r.w * scale() < 10 || r.h * scale() < 10) { drawOverlay(d.p); toast("찾을 곳을 동그라미로 둘러 그리세요"); }
+    else { d.p.rect = r; readRegion(d.p); }
   }
 }
 pagesEl.addEventListener("pointerup", endDrag);
@@ -700,7 +761,7 @@ function placeSignature(p, [x, y]) {
 // ───────────────────────── 도구 막대 ─────────────────────────
 function placeIndicator() {
   const btn = document.querySelector(`#tools [data-tool="${S.tool}"]`);
-  $("indicator").style.transform = `translateX(${btn.offsetLeft + (btn.offsetWidth - 16) / 2}px)`;
+  $("indicator").style.transform = `translateX(${btn.offsetLeft}px)`;
 }
 async function setTool(tool) {
   closeEditor(true);
@@ -738,6 +799,68 @@ $("btnFind").onclick = () => toggleFind(true);
 $("btnPrint").onclick = printDoc;
 $("btnOcr").onclick = ocrAll;
 $("btnEdit").onclick = editInMain;
+$("btnKeys").onclick = keySettings;
+
+function applyKeys() {
+  for (const b of document.querySelectorAll("#tools [data-tool]")) {
+    const t = b.dataset.tool;
+    b.title = `${TOOL_LABEL[t]} (${S.keys[t].toUpperCase()})` + (t === "sign" ? ": 한 번 더 누르면 다시 그리기" : t === "region" ? ": 동그라미로 둘러 그린 곳의 글자를 읽고 검색" : "");
+  }
+}
+/** 전역 단축키 값(가상 키 코드 | 조합 키 << 16)을 읽기 좋은 이름으로. */
+function hotkeyName(key) {
+  const vk = key & 0xffff, m = key >> 16;
+  const names = { 0x20: "Space", 0x0d: "Enter", 0x09: "Tab", 0x1b: "Esc", 0x2d: "Insert", 0x2e: "Delete", 0xc0: "`" };
+  const base = names[vk] ?? (vk >= 0x70 && vk <= 0x7b ? `F${vk - 0x6f}` : (vk >= 0x30 && vk <= 0x5a) ? String.fromCharCode(vk) : `키 ${vk}`);
+  return [(m & 1) && "Ctrl", (m & 2) && "Alt", (m & 4) && "Shift", (m & 8) && "Win", base].filter(Boolean).join(" + ");
+}
+async function keySettings() {
+  if (PEEK || $("dlg").open) return;
+  const grid = el("div", { className: "keys" });
+  const note = el("span", { textContent: "바꿀 항목을 누른 다음 새 키를 누르세요. Esc는 취소입니다." });
+  const row = (label, text, onKey) => {
+    const b = el("button", { className: "tb", textContent: text });
+    b.onclick = () => { for (const o of grid.querySelectorAll(".listen")) o.classList.remove("listen"); b.classList.add("listen"); note.textContent = `"${label}"에 쓸 키를 누르세요…`; };
+    b.onkeydown = (e) => {
+      if (!b.classList.contains("listen")) return;
+      e.preventDefault(); e.stopPropagation();
+      if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
+      if (e.key === "Escape") { b.classList.remove("listen"); note.textContent = "취소했습니다."; return; }
+      const r = onKey(e);
+      if (typeof r === "string") { note.textContent = r; return; }
+      b.classList.remove("listen"); b.textContent = r.text; note.textContent = `"${label}" 단축키를 ${r.text}(으)로 바꿨습니다.`;
+    };
+    grid.append(el("span", { textContent: label }), b);
+  };
+  grid.append(el("h4", { textContent: "도구" }));
+  for (const t of Object.keys(S.keys)) row(TOOL_LABEL[t], S.keys[t].toUpperCase(), (e) => {
+    const k = e.key.toLowerCase();
+    if (e.ctrlKey || e.altKey || e.metaKey || !/^[a-z0-9]$/.test(k)) return "도구 단축키는 영문자나 숫자 한 글자만 쓸 수 있습니다.";
+    const other = Object.keys(S.keys).find((o) => o !== t && S.keys[o] === k);
+    if (other) return `${k.toUpperCase()}는 이미 "${TOOL_LABEL[other]}"에 쓰고 있습니다. 다른 키를 누르세요.`;
+    S.keys[t] = k; localStorage.setItem("keys", JSON.stringify(S.keys)); applyKeys();
+    return { text: k.toUpperCase() };
+  });
+  if (T) {
+    const cur = await T.core.invoke("get_hotkeys").catch(() => null);
+    if (cur) {
+      grid.append(el("h4", { textContent: "어디서나 쓰는 단축키" }));
+      const global = (which, label, other) => row(label, hotkeyName(cur[which]), (e) => {
+        const key = e.keyCode | (((e.ctrlKey ? 1 : 0) | (e.altKey ? 2 : 0) | (e.shiftKey ? 4 : 0) | (e.metaKey ? 8 : 0)) << 16);
+        if (which === "circle" && !(key >> 16)) return "화면 어디서나 쓰는 단축키라 Ctrl·Alt·Shift 중 하나와 함께 눌러야 합니다.";
+        if (key === cur[other]) return "다른 단축키와 같습니다. 다른 키를 누르세요.";
+        cur[which] = key;
+        T.core.invoke("set_hotkey", { which, key });
+        return { text: hotkeyName(key) };
+      });
+      global("quick", "탐색기에서 빠른 미리보기", "circle");
+      global("circle", "화면에서 서클 투 서치", "quick");
+    }
+    T.core.invoke("hotkeys_pause", { on: true });
+  }
+  await dialog({ title: "단축키 설정", body: [note, grid], buttons: [{ label: "닫기", accent: true, value: true }] });
+  T?.core.invoke("hotkeys_pause", { on: false });
+}
 
 viewer.addEventListener("wheel", (e) => {
   if (!e.ctrlKey) return;
@@ -759,7 +882,7 @@ function onKey(e) {
   if (e.ctrlKey || e.metaKey) {
     const has = S.kind && S.kind !== "media", paged = S.pages.length > 0;
     const map = {
-      o: [!PEEK, pickAndOpen], s: [paged && !PEEK, save], f: [has, () => toggleFind(true)], p: [has, printDoc], r: [paged, ocrAll],
+      ",": [!PEEK, keySettings], o: [!PEEK, pickAndOpen], s: [paged && !PEEK, save], f: [has, () => toggleFind(true)], p: [has, printDoc], r: [paged, ocrAll],
       b: [paged, () => $("btnSide").click()],
       z: [paged && !typing, () => (e.shiftKey ? redo() : undo())], y: [paged && !typing, redo],
       "=": [has, () => setZoom(S.zoom * 1.2)], "+": [has, () => setZoom(S.zoom * 1.2)], "-": [has, () => setZoom(S.zoom / 1.2)],
@@ -777,8 +900,8 @@ function onKey(e) {
     return;
   }
   if (!S.pages.length) return;
-  const tools = { v: "hand", p: "pen", h: "hl", e: "eraser", t: "text", g: "sign", q: "region" };
-  if (tools[k]) { e.preventDefault(); setTool(tools[k]); }
+  const tool = Object.keys(S.keys).find((t) => S.keys[t] === k);
+  if (tool) { e.preventDefault(); setTool(tool); }
 }
 window.addEventListener("keydown", onKey);
 
@@ -786,7 +909,8 @@ window.addEventListener("keydown", onKey);
 /** 쪽의 글자 조각 목록. 좌표는 화면 기준 쪽 단위(왼쪽 위 원점). pdf 조각은 회전 계산용 원래 좌표도 갖는다. */
 async function pageText(p) {
   if (p.text) return p.text;
-  if (!p.pdfPage) return [];
+  if (p.bitmap) return [];
+  await ensurePage(p);
   const tc = await p.pdfPage.getTextContent();
   return (p.text = tc.items.filter((it) => it.str.trim()).map((it) => {
     const h = it.height || Math.hypot(it.transform[2], it.transform[3]);
@@ -803,37 +927,50 @@ function partRect(p, it, f0, f1) {
 }
 
 // ───────────────────────── 글자 인식 ─────────────────────────
-let ocrBusy = false;
+let ocrBusy = false, ocrStop = false;
 async function ocrAll() {
-  if (!S.pages.length || ocrBusy) return;
-  ocrBusy = true;
+  if (!S.pages.length) return;
+  if (ocrBusy) { ocrStop = true; return toast("글자 인식을 멈춥니다…"); }
+  ocrBusy = true; ocrStop = false;
+  $("btnOcr").classList.add("busy");
   const token = S.docToken;
   try {
+    // 원래 글자가 들어 있는 쪽은 건너뛴다. 이미 인식한 쪽은 다시 누르면 새로 읽는다.
     const targets = [];
-    for (const p of S.pages) if (!p.ocr && !(await pageText(p)).length) targets.push(p);
+    for (const p of S.pages) if (p.ocr || !(await pageText(p)).length) targets.push(p);
     if (token !== S.docToken) return;
-    if (!targets.length) return toast("모든 쪽에 이미 글자가 있습니다. 바로 찾거나 복사할 수 있습니다.");
+    if (!targets.length) return toast("이 문서는 모든 쪽에 글자가 들어 있어 인식할 필요가 없습니다. 바로 찾거나 복사할 수 있습니다.", 4500);
     const { recognize } = await import("./ocr.js");
-    let found = 0;
+    let found = 0, engine = "";
     for (const [n, p] of targets.entries()) {
-      toast(`글자 인식 중… ${n + 1} / ${targets.length}`, 0);
+      toast(`글자 인식 중… ${n + 1} / ${targets.length}쪽 (단추를 다시 누르면 멈춥니다)`, 0);
       const { cv, k } = await renderFull(p, 3, { white: true });
-      const { words } = await recognize(cv);
+      const r = await recognize(cv);
       if (token !== S.docToken) return;
-      p.text = words.map((w) => ({ t: w.text, s: w.text.toLowerCase(), x: w.x / k, y: w.y / k, w: w.w / k, h: w.h / k }));
-      p.ocr = true; p.index = null; found += words.length;
+      if (ocrStop) { toast(`글자 인식을 멈췄습니다 (${n} / ${targets.length}쪽 완료)`); return; }
+      engine = r.engine;
+      p.text = r.words.map((w) => ({ t: w.text, s: w.text.toLowerCase(), x: w.x / k, y: w.y / k, w: w.w / k, h: w.h / k }));
+      p.ocr = true; p.index = null; found += r.words.length;
       p.tl?.remove(); p.tl = null;
       if (p.visible) buildTextLayer(p);
     }
-    toast(found ? `글자 인식 완료: ${found}개 낱말. 이제 찾기와 글자 선택이 됩니다.` : "글자를 찾지 못했습니다.");
+    toast(found ? `글자 인식 완료: 낱말 ${found}개${engine === "tesseract" ? " (내장 인식기 사용)" : ""}. 이제 찾기와 글자 선택이 됩니다.` : "글자를 찾지 못했습니다.", 4500);
     if (!$("find").hidden) runFind();
   } catch (e) {
     toast(`글자 인식에 실패했습니다: ${e?.message ?? e}`);
-  } finally { ocrBusy = false; }
+  } finally { ocrBusy = false; $("btnOcr").classList.remove("busy"); }
 }
 
 // ───────────────────────── 영역 검색 ─────────────────────────
 let regionPage = null;
+/** 지금 고른 곳을 그림으로 잘라 낸다. */
+async function cropRegion() {
+  const p = regionPage, r = p.rect;
+  const { cv, k } = await renderFull(p, 3, { white: true, annots: true });
+  const crop = el("canvas", { width: Math.max(1, Math.round(r.w * k)), height: Math.max(1, Math.round(r.h * k)) });
+  crop.getContext("2d").drawImage(cv, -Math.round(r.x * k), -Math.round(r.y * k));
+  return crop;
+}
 function closeRegion() {
   $("region").hidden = true;
   if (regionPage) { regionPage.rect = null; drawOverlay(regionPage); regionPage = null; }
@@ -843,9 +980,9 @@ async function readRegion(p) {
   const r = p.rect, box = $("region"), ta = $("regionText");
   const pr = p.el.getBoundingClientRect(), br = $("body").getBoundingClientRect();
   box.hidden = false;
-  box.style.left = clamp(pr.left - br.left + r.x * scale(), 8, br.width - 356) + "px";
-  const below = pr.top - br.top + (r.y + r.h) * scale() + 8;
-  box.style.top = (below + 190 < br.height ? below : clamp(pr.top - br.top + r.y * scale() - 198, 8, br.height - 198)) + "px";
+  box.style.left = clamp(pr.left - br.left + r.x * scale(), 10, br.width - 372) + "px";
+  const below = pr.top - br.top + (r.y + r.h) * scale() + 10;
+  box.style.top = (below + 200 < br.height ? below : clamp(pr.top - br.top + r.y * scale() - 210, 76, br.height - 210)) + "px";
   ta.value = "읽는 중…";
   const token = S.docToken;
   let text = "";
@@ -864,10 +1001,7 @@ async function readRegion(p) {
       }
       text = lines.map((l) => l.items.sort((a, b) => a.x - b.x).map((it) => it.t).join(" ")).join("\n");
     } else {
-      const { cv, k } = await renderFull(p, 3, { white: true });
-      const crop = el("canvas", { width: Math.max(1, Math.round(r.w * k)), height: Math.max(1, Math.round(r.h * k)) });
-      crop.getContext("2d").drawImage(cv, -Math.round(r.x * k), -Math.round(r.y * k));
-      text = (await (await import("./ocr.js")).recognize(crop)).text;
+      text = (await (await import("./ocr.js")).recognize(await cropRegion())).text;
     }
   } catch (e) { text = ""; toast(`읽지 못했습니다: ${e?.message ?? e}`); }
   if (token !== S.docToken || regionPage !== p) return;
@@ -882,6 +1016,16 @@ $("regionCopy").onclick = async () => {
 };
 $("regionWeb").onclick = () => regionValue() && openExternal("https://www.google.com/search?q=" + encodeURIComponent(regionValue()));
 $("regionTr").onclick = () => regionValue() && openExternal("https://translate.google.com/?sl=auto&tl=ko&op=translate&text=" + encodeURIComponent(regionValue()));
+$("regionLens").onclick = async () => {
+  if (!regionPage?.rect) return;
+  try {
+    const cv = await cropRegion();
+    const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    openExternal("https://lens.google.com/");
+    toast("고른 곳을 그림으로 복사했습니다. 열린 Google 렌즈 화면에서 Ctrl+V로 붙여 넣으세요.", 8000);
+  } catch (e) { toast(`그림을 복사하지 못했습니다: ${e?.message ?? e}`); }
+};
 $("regionClose").onclick = closeRegion;
 $("regionText").addEventListener("keydown", (e) => { if (e.key === "Escape") closeRegion(); });
 
@@ -1113,4 +1257,5 @@ if (T) {
 window.addEventListener("contextmenu", (e) => { if (!/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) e.preventDefault(); });
 
 showRecent();
+applyKeys();
 setTool("hand");

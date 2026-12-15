@@ -5,9 +5,21 @@ fn cache_dir() -> PathBuf {
     std::env::temp_dir().join("miribogi-preview")
 }
 
-/// 지난 실행에서 남은 변환 결과를 지운다.
+/// 변환 결과는 다음에 바로 열리도록 남겨 두되, 2주 넘게 안 쓴 것과 쓰다 만 조각은 지운다.
 pub fn clean_cache() {
-    let _ = std::fs::remove_dir_all(cache_dir());
+    let Ok(dir) = std::fs::read_dir(cache_dir()) else { return };
+    for f in dir.flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let old = f
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|d| d.as_secs() > 14 * 86400);
+        if old || !name.ends_with(".pdf") || name.ends_with(".part.pdf") {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
 }
 
 #[cfg(not(windows))]

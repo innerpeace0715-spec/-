@@ -1,47 +1,63 @@
-//! 탐색기에서 파일을 고르고 스페이스를 누르면 뜨는 빠른 미리보기.
+//! 탐색기에서 스페이스(바꿀 수 있음)를 누르면 뜨는 빠른 미리보기와, 화면 어디서나 쓰는 서클 투 서치 단축키.
 //!
-//! 키보드 훅은 "탐색기 파일 목록에 초점이 있을 때의 스페이스"만 가로채고, 나머지 키는 그대로 흘려보낸다.
-//! 이름 바꾸기·검색창·주소창에서는 초점이 파일 목록이 아니므로 스페이스가 정상 입력된다.
+//! 키보드 훅은 정해 둔 두 단축키만 가로채고, 나머지 키는 그대로 흘려보낸다.
+//! 빠른 미리보기 키는 "탐색기가 맨 앞이고, 글자 입력 중이 아니며, 초점이나 커서가 파일 목록에 있을 때"만 가로챈다.
+//! 파일을 클릭하지 않고 커서만 올려 둔 경우에는 커서 아래 파일을 보여 준다.
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
+    SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, SRCCOPY,
+};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, IServiceProvider, CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, IServiceProvider, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER,
+    COINIT_MULTITHREADED,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, UIA_ListItemControlTypeId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
-    VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
+    VK_RIGHT, VK_RWIN, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     IFolderView, IShellBrowser, IShellItemArray, IShellWindows, ShellWindows, SID_STopLevelBrowser, SIGDN_FILESYSPATH,
-    SVGIO_SELECTION,
+    SIGDN_NORMALDISPLAY, SVGIO_ALLVIEW, SVGIO_SELECTION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, FindWindowExW, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
-    GetMessageW, GetParent, GetWindowThreadProcessId, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
-    GA_ROOT, GUITHREADINFO, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
+    CallNextHookEx, DispatchMessageW, FindWindowExW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetGUIThreadInfo, GetMessageW, GetParent, GetSystemMetrics, GetWindowThreadProcessId, SetWindowPos,
+    SetWindowsHookExW, ShowWindow, TranslateMessage, WindowFromPoint, GA_ROOT, GUITHREADINFO, HWND_TOPMOST,
+    KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL,
+    WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
+static PAUSED: AtomicBool = AtomicBool::new(false);
 static VISIBLE: AtomicBool = AtomicBool::new(false);
-static SPACE_HELD: AtomicBool = AtomicBool::new(false);
-/// 스페이스를 가로챈 시각(ms). 키를 뗀 신호를 놓쳐도 잠시 뒤 상태가 풀리게 한다.
-static SPACE_AT: AtomicU32 = AtomicU32::new(0);
+/// 단축키: 가상 키 코드 | (Ctrl 1, Alt 2, Shift 4, Win 8) << 16
+static QUICK_KEY: AtomicU32 = AtomicU32::new(0x20);
+static CIRCLE_KEY: AtomicU32 = AtomicU32::new(0x20 | (5 << 16));
+/// 가로챈 키(뗄 때도 가로채야 짝이 맞는다)와 가로챈 시각.
+static HELD_VK: AtomicU32 = AtomicU32::new(0);
+static HELD_AT: AtomicU32 = AtomicU32::new(0);
+/// 마지막으로 방향키를 눌렀을 때의 커서 위치. 그 뒤 마우스를 안 움직였으면 키보드로 고른 파일이 우선이다.
+static NAV_POS: AtomicI64 = AtomicI64::new(i64::MIN);
 static TX: OnceLock<Mutex<Sender<Msg>>> = OnceLock::new();
 
 enum Msg {
     Toggle(isize),
-    Refresh(isize),
+    Refresh,
     Close,
+    Circle,
     Log(String),
 }
 
@@ -59,11 +75,27 @@ pub fn set_enabled(app: &AppHandle, on: bool) {
         hide(app);
     }
 }
+pub fn set_keys(quick: u32, circle: u32) {
+    QUICK_KEY.store(quick, Ordering::SeqCst);
+    CIRCLE_KEY.store(circle, Ordering::SeqCst);
+}
+pub fn pause(on: bool) {
+    PAUSED.store(on, Ordering::SeqCst);
+}
 
-pub fn start(app: AppHandle, enabled: bool) {
+pub fn start(app: AppHandle, enabled: bool, quick: u32, circle: u32) {
     ENABLED.store(enabled, Ordering::SeqCst);
+    set_keys(quick, circle);
     let (tx, rx) = channel();
     let _ = TX.set(Mutex::new(tx));
+    // 첫 스페이스에 바로 뜨도록 미리보기 창을 뒤에서 미리 만들어 둔다.
+    if enabled {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            let _ = peek_window(&app);
+        });
+    }
     std::thread::spawn(move || worker(app, rx));
     // 저수준 키보드 훅은 메시지 루프가 도는 스레드에 걸어야 한다.
     std::thread::spawn(|| unsafe {
@@ -86,46 +118,80 @@ fn class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-fn key_down(vk: u16) -> bool {
-    unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
+fn is_explorer(hwnd: HWND) -> bool {
+    let c = class_name(hwnd);
+    c == "CabinetWClass" || c == "ExploreWClass"
 }
 
-/// 맨 앞 창이 탐색기이고 초점이 파일 목록(글자 입력 칸이 아닌 곳)에 있으면 그 창을 돌려준다.
-fn explorer_list_focused(log: bool) -> Option<HWND> {
+/// hwnd나 그 조상 중에 탐색기의 파일 목록(SHELLDLL_DefView)이 있는가.
+fn in_file_list(mut h: HWND) -> bool {
+    for _ in 0..10 {
+        if h.is_invalid() {
+            return false;
+        }
+        if class_name(h) == "SHELLDLL_DefView" {
+            return true;
+        }
+        match unsafe { GetParent(h) } {
+            Ok(p) => h = p,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+fn cursor() -> POINT {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    pt
+}
+fn pack(pt: POINT) -> i64 {
+    ((pt.x as i64) << 32) | (pt.y as u32 as i64)
+}
+
+/// 커서가 탐색기 창 fg의 파일 목록 위에 있는가.
+fn cursor_over_list(fg: HWND) -> bool {
+    unsafe {
+        let under = WindowFromPoint(cursor());
+        !under.is_invalid() && GetAncestor(under, GA_ROOT) == fg && in_file_list(under)
+    }
+}
+
+fn mods_now() -> u32 {
+    let down = |vk: u16| unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
+    (down(VK_CONTROL.0) as u32)
+        | (down(VK_MENU.0) as u32) << 1
+        | (down(VK_SHIFT.0) as u32) << 2
+        | ((down(VK_LWIN.0) || down(VK_RWIN.0)) as u32) << 3
+}
+
+/// 맨 앞 창이 탐색기이고, 글자 입력 중이 아니며, 초점이나 커서가 파일 목록에 있으면 그 창을 돌려준다.
+fn explorer_ready(log: bool) -> Option<HWND> {
     unsafe {
         let fg = GetForegroundWindow();
-        if fg.is_invalid() {
-            return None;
-        }
-        let fg_class = class_name(fg);
-        if fg_class != "CabinetWClass" && fg_class != "ExploreWClass" {
+        if fg.is_invalid() || !is_explorer(fg) {
             return None;
         }
         let tid = GetWindowThreadProcessId(fg, None);
         let mut gi = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-        if GetGUIThreadInfo(tid, &mut gi).is_err() || gi.hwndFocus.is_invalid() {
+        let _ = GetGUIThreadInfo(tid, &mut gi);
+        let focus_class = if gi.hwndFocus.is_invalid() { String::new() } else { class_name(gi.hwndFocus) };
+        // 이름 바꾸기 칸(Edit)이나 글자 커서가 있는 곳에서는 절대 가로채지 않는다.
+        let typing = focus_class.eq_ignore_ascii_case("Edit") || !gi.hwndCaret.is_invalid();
+        if typing {
             return None;
         }
-        let focus_class = class_name(gi.hwndFocus);
-        let mut in_view = false;
-        let mut h = gi.hwndFocus;
-        for _ in 0..10 {
-            if class_name(h) == "SHELLDLL_DefView" {
-                in_view = true;
-                break;
-            }
-            match GetParent(h) {
-                Ok(p) if !p.is_invalid() => h = p,
-                _ => break,
-            }
-        }
-        let typing = focus_class.eq_ignore_ascii_case("Edit") || !gi.hwndCaret.is_invalid();
-        if in_view && !typing {
+        let focused = in_file_list(gi.hwndFocus);
+        // 검색창·주소창은 초점이 목록 밖에 있으므로, 초점이 목록에 없을 때는 커서가 목록 위에 있고
+        // 초점이 있는 곳이 입력 칸 종류가 아닐 때만 받는다.
+        let input_like = focus_class.contains("InputSite") || focus_class.contains("TextBox") || focus_class.contains("Search");
+        if focused || (!input_like && cursor_over_list(fg)) {
             Some(fg)
         } else {
-            // 글자를 입력하는 중이 아닌데도 조건이 안 맞은 경우만 남긴다(원인 추적용).
-            if log && !typing {
-                send(Msg::Log(format!("스페이스 통과: 초점={focus_class} 목록안={in_view}")));
+            if log {
+                send(Msg::Log(format!("단축키 통과: 초점={focus_class} 목록초점={focused}")));
             }
             None
         }
@@ -133,45 +199,55 @@ fn explorer_list_focused(log: bool) -> Option<HWND> {
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && ENABLED.load(Ordering::Relaxed) {
+    if code >= 0 && !PAUSED.load(Ordering::Relaxed) {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-        let down = wparam.0 as u32 == WM_KEYDOWN;
-        let up = wparam.0 as u32 == WM_KEYUP;
-        let vk = kb.vkCode as u16;
+        let m = wparam.0 as u32;
+        let down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+        let up = m == WM_KEYUP || m == WM_SYSKEYUP;
+        let vk = kb.vkCode;
         if (kb.flags.0 & LLKHF_INJECTED.0) == 0 && (down || up) {
-            if vk == VK_SPACE.0 {
-                if up && SPACE_HELD.swap(false, Ordering::SeqCst) {
+            // 가로챈 키는 뗄 때도 가로챈다. 뗀 신호를 놓쳤으면 1.5초 뒤 저절로 풀린다.
+            let held = HELD_VK.load(Ordering::SeqCst);
+            if held == vk {
+                if up {
+                    HELD_VK.store(0, Ordering::SeqCst);
                     return LRESULT(1);
                 }
-                let modifier = key_down(VK_CONTROL.0) || key_down(VK_MENU.0) || key_down(VK_SHIFT.0) || key_down(VK_LWIN.0) || key_down(VK_RWIN.0);
-                if down && !modifier {
-                    if SPACE_HELD.load(Ordering::SeqCst) {
-                        if kb.time.wrapping_sub(SPACE_AT.load(Ordering::SeqCst)) < 1500 {
-                            SPACE_AT.store(kb.time, Ordering::SeqCst);
-                            return LRESULT(1); // 누르고 있는 동안의 반복 입력
+                if kb.time.wrapping_sub(HELD_AT.load(Ordering::SeqCst)) < 1500 {
+                    HELD_AT.store(kb.time, Ordering::SeqCst);
+                    return LRESULT(1); // 누르고 있는 동안의 반복 입력
+                }
+                HELD_VK.store(0, Ordering::SeqCst);
+            }
+            if down {
+                let key = vk | (mods_now() << 16);
+                let hold = || {
+                    HELD_VK.store(vk, Ordering::SeqCst);
+                    HELD_AT.store(kb.time, Ordering::SeqCst);
+                };
+                if key == CIRCLE_KEY.load(Ordering::Relaxed) {
+                    hold();
+                    send(Msg::Circle);
+                    return LRESULT(1);
+                }
+                if ENABLED.load(Ordering::Relaxed) {
+                    if key == QUICK_KEY.load(Ordering::Relaxed) {
+                        if let Some(fg) = explorer_ready(true) {
+                            hold();
+                            send(Msg::Toggle(fg.0 as isize));
+                            return LRESULT(1);
                         }
-                        SPACE_HELD.store(false, Ordering::SeqCst); // 뗀 신호를 놓친 경우
-                    }
-                    if let Some(fg) = explorer_list_focused(true) {
-                        SPACE_HELD.store(true, Ordering::SeqCst);
-                        SPACE_AT.store(kb.time, Ordering::SeqCst);
-                        send(Msg::Toggle(fg.0 as isize));
+                    } else if VISIBLE.load(Ordering::Relaxed) && vk == VK_ESCAPE.0 as u32 && explorer_ready(false).is_some() {
+                        hold();
+                        send(Msg::Close);
                         return LRESULT(1);
                     }
                 }
-            } else if VISIBLE.load(Ordering::Relaxed) {
-                if vk == VK_ESCAPE.0 {
-                    if explorer_list_focused(false).is_some() {
-                        if down {
-                            send(Msg::Close);
-                        }
-                        return LRESULT(1);
-                    }
-                } else if up && [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT].iter().any(|k| k.0 == vk) {
-                    // 방향키로 다른 파일을 고르면 미리보기도 따라 바뀐다.
-                    if let Some(fg) = explorer_list_focused(false) {
-                        send(Msg::Refresh(fg.0 as isize));
-                    }
+            }
+            if [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT].iter().any(|k| k.0 as u32 == vk) {
+                NAV_POS.store(pack(cursor()), Ordering::Relaxed);
+                if up && VISIBLE.load(Ordering::Relaxed) {
+                    send(Msg::Refresh); // 방향키로 다른 파일을 고르면 미리보기도 따라 바뀐다
                 }
             }
         }
@@ -183,33 +259,76 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let mut shown: Option<String> = None;
-    while let Ok(msg) = rx.recv() {
+    let mut shown: Option<String> = None; // 지금 보여 주는 파일
+    let mut last_sel: Option<String> = None; // 마지막으로 본 탐색기 선택
+    loop {
+        // 미리보기가 떠 있는 동안에는 탐색기 선택이 바뀌었는지(마우스로 다른 파일을 고른 경우) 주기적으로 본다.
+        let msg = if VISIBLE.load(Ordering::SeqCst) {
+            match rx.recv_timeout(Duration::from_millis(300)) {
+                Ok(m) => m,
+                Err(RecvTimeoutError::Timeout) => Msg::Refresh,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match rx.recv() {
+                Ok(m) => m,
+                Err(_) => return,
+            }
+        };
         match msg {
             Msg::Toggle(fg) => {
                 if VISIBLE.load(Ordering::SeqCst) {
                     hide(&app);
                     shown = None;
+                    continue;
+                }
+                let fg = HWND(fg as _);
+                let selected = selected_path(fg).unwrap_or_else(|e| {
+                    log(&format!("선택 읽기 실패: {e}"));
+                    None
+                });
+                // 마우스를 움직여 파일 위에 올려 둔 상태면 그 파일이 우선이다.
+                let moved = NAV_POS.load(Ordering::Relaxed) != pack(cursor());
+                let hovered = if moved && cursor_over_list(fg) {
+                    hovered_path(fg).unwrap_or_else(|e| {
+                        log(&format!("커서 아래 파일 읽기 실패: {e}"));
+                        None
+                    })
                 } else {
-                    match selected_path(HWND(fg as _)) {
-                        Ok(Some(path)) => {
-                            show(&app, &path);
-                            shown = Some(path);
-                        }
-                        Ok(None) => log("고른 파일이 없습니다"),
-                        Err(e) => log(&format!("선택 읽기 실패: {e}")),
+                    None
+                };
+                match hovered.or_else(|| selected.clone()) {
+                    Some(path) => {
+                        show(&app, &path);
+                        shown = Some(path);
+                        last_sel = selected;
                     }
+                    None => log("고른 파일도 커서 아래 파일도 없습니다"),
                 }
             }
-            Msg::Refresh(fg) => {
+            Msg::Refresh => {
                 if !VISIBLE.load(Ordering::SeqCst) {
                     continue;
                 }
-                std::thread::sleep(Duration::from_millis(70)); // 탐색기가 선택을 바꿀 시간을 준다
-                if let Ok(Some(path)) = selected_path(HWND(fg as _)) {
-                    if shown.as_deref() != Some(path.as_str()) {
-                        show(&app, &path);
-                        shown = Some(path);
+                let fg = unsafe { GetForegroundWindow() };
+                let peek = app.get_webview_window("peek").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize);
+                if Some(fg.0 as isize) == peek {
+                    continue; // 미리보기 창을 직접 쓰는 중
+                }
+                if !is_explorer(fg) {
+                    hide(&app); // 다른 프로그램으로 넘어가면 닫는다
+                    shown = None;
+                    continue;
+                }
+                if let Ok(sel) = selected_path(fg) {
+                    if sel != last_sel {
+                        last_sel = sel.clone();
+                        if let Some(path) = sel {
+                            if shown.as_deref() != Some(path.as_str()) {
+                                show(&app, &path);
+                                shown = Some(path);
+                            }
+                        }
                     }
                 }
             }
@@ -217,6 +336,10 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                 hide(&app);
                 shown = None;
             }
+            Msg::Circle => match capture_screen() {
+                Ok(path) => crate::show_main(&app, Some(path)),
+                Err(e) => log(&format!("화면 캡처 실패: {e}")),
+            },
             Msg::Log(s) => log(&s),
         }
     }
@@ -233,8 +356,8 @@ fn log(s: &str) {
     }
 }
 
-/// 탐색기 창(fg)의 현재 탭에서 고른 첫 항목의 경로.
-fn selected_path(fg: HWND) -> windows::core::Result<Option<String>> {
+/// 탐색기 창(fg)의 현재 탭이 보여 주는 폴더 보기.
+fn folder_view(fg: HWND) -> windows::core::Result<Option<IFolderView>> {
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
         // 윈도우 11의 탭: 한 창에 탭마다 항목이 따로 있고, 보이는 탭의 창이 자식 중 맨 앞에 온다.
@@ -252,44 +375,167 @@ fn selected_path(fg: HWND) -> windows::core::Result<Option<String>> {
                     continue;
                 }
             }
-            let view = browser.QueryActiveShellView()?;
-            let folder: IFolderView = view.cast()?;
-            let Ok(items) = folder.Items::<IShellItemArray>(SVGIO_SELECTION) else { return Ok(None) };
-            if items.GetCount()? == 0 {
-                return Ok(None);
-            }
-            let name = items.GetItemAt(0)?.GetDisplayName(SIGDN_FILESYSPATH)?;
-            let path = name.to_string().ok();
-            CoTaskMemFree(Some(name.0 as _));
-            return Ok(path);
+            return Ok(Some(browser.QueryActiveShellView()?.cast()?));
         }
         Ok(None)
     }
 }
 
+fn item_path(items: &IShellItemArray, i: u32) -> Option<String> {
+    unsafe {
+        let name = items.GetItemAt(i).ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as _));
+        path
+    }
+}
+
+/// 현재 탭에서 고른 첫 항목의 경로.
+fn selected_path(fg: HWND) -> windows::core::Result<Option<String>> {
+    unsafe {
+        let Some(folder) = folder_view(fg)? else { return Ok(None) };
+        let Ok(items) = folder.Items::<IShellItemArray>(SVGIO_SELECTION) else { return Ok(None) };
+        if items.GetCount()? == 0 {
+            return Ok(None);
+        }
+        Ok(item_path(&items, 0))
+    }
+}
+
+/// 커서 아래에 있는 파일의 경로(클릭해서 고르지 않아도 된다).
+/// 화면 접근성 정보로 커서 아래 목록 항목의 이름을 얻고, 폴더 보기의 항목 중 같은 이름을 찾는다.
+fn hovered_path(fg: HWND) -> windows::core::Result<Option<String>> {
+    unsafe {
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let walker = uia.ControlViewWalker()?;
+        let mut el = uia.ElementFromPoint(cursor())?;
+        let mut name = None;
+        for _ in 0..8 {
+            if el.CurrentControlType()? == UIA_ListItemControlTypeId {
+                name = Some(el.CurrentName()?.to_string());
+                break;
+            }
+            match walker.GetParentElement(&el) {
+                Ok(p) => el = p,
+                Err(_) => break,
+            }
+        }
+        let Some(name) = name.filter(|n| !n.is_empty()) else { return Ok(None) };
+        let Some(folder) = folder_view(fg)? else { return Ok(None) };
+        let items: IShellItemArray = folder.Items(SVGIO_ALLVIEW)?;
+        let count = items.GetCount()?.min(20_000);
+        for i in 0..count {
+            let Ok(item) = items.GetItemAt(i) else { continue };
+            let Ok(disp) = item.GetDisplayName(SIGDN_NORMALDISPLAY) else { continue };
+            let same = disp.to_string().map(|d| d == name).unwrap_or(false);
+            CoTaskMemFree(Some(disp.0 as _));
+            if same {
+                return Ok(item_path(&items, i));
+            }
+        }
+        // 확장자를 숨긴 보기에서 이름이 다르게 나오는 경우: 확장자를 뗀 이름으로 한 번 더 찾는다.
+        for i in 0..count {
+            if let Some(path) = item_path(&items, i) {
+                let file = std::path::Path::new(&path);
+                let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let full = file.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if stem == name || full == name {
+                    return Ok(Some(path));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// 화면 전체를 찍어 임시 폴더에 BMP로 저장하고 그 경로를 돌려준다(서클 투 서치용).
+fn capture_screen() -> Result<String, String> {
+    unsafe {
+        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        let (w, h) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        if w <= 0 || h <= 0 {
+            return Err("화면 크기를 알 수 없습니다".into());
+        }
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(mem, bmp.into());
+        let ok = BitBlt(mem, 0, 0, w, h, Some(screen), x, y, SRCCOPY).is_ok();
+        SelectObject(mem, old);
+
+        let stride = ((w as usize * 3) + 3) & !3;
+        let mut pixels = vec![0u8; stride * h as usize];
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: h, // 아래에서 위로(표준 BMP 순서)
+                biPlanes: 1,
+                biBitCount: 24,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let lines = if ok { GetDIBits(mem, bmp, 0, h as u32, Some(pixels.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS) } else { 0 };
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        if lines == 0 {
+            return Err("화면을 읽지 못했습니다".into());
+        }
+
+        let mut file = Vec::with_capacity(54 + pixels.len());
+        file.extend_from_slice(b"BM");
+        file.extend_from_slice(&((54 + pixels.len()) as u32).to_le_bytes());
+        file.extend_from_slice(&[0; 4]);
+        file.extend_from_slice(&54u32.to_le_bytes());
+        file.extend_from_slice(&40u32.to_le_bytes());
+        file.extend_from_slice(&w.to_le_bytes());
+        file.extend_from_slice(&h.to_le_bytes());
+        file.extend_from_slice(&1u16.to_le_bytes());
+        file.extend_from_slice(&24u16.to_le_bytes());
+        file.extend_from_slice(&[0; 24]);
+        file.extend_from_slice(&pixels);
+        let path = std::env::temp_dir().join("miribogi-screen.bmp");
+        std::fs::write(&path, file).map_err(|e| e.to_string())?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+}
+
+/// 미리보기 창(없으면 숨긴 채로 만든다).
+fn peek_window(app: &AppHandle) -> Option<WebviewWindow> {
+    static MAKING: Mutex<()> = Mutex::new(());
+    let _one = MAKING.lock();
+    if let Some(w) = app.get_webview_window("peek") {
+        return Some(w);
+    }
+    match WebviewWindowBuilder::new(app, "peek", WebviewUrl::App("index.html?peek=1".into()))
+        .title("미리보기")
+        .inner_size(900.0, 680.0)
+        .min_inner_size(480.0, 360.0)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .center()
+        .build()
+    {
+        Ok(w) => Some(w),
+        Err(e) => {
+            log(&format!("미리보기 창 만들기 실패: {e}"));
+            None
+        }
+    }
+}
+
 fn show(app: &AppHandle, path: &str) {
     *crate::PEEK_PATH.lock().unwrap() = Some(path.to_string());
-    let win = match app.get_webview_window("peek") {
-        Some(w) => {
-            let _ = w.emit("peek-open", path);
-            w
-        }
-        // 처음 쓸 때만 만든다. 창이 뜨면 화면 쪽에서 peek_path로 경로를 가져간다.
-        None => match WebviewWindowBuilder::new(app, "peek", WebviewUrl::App("index.html?peek=1".into()))
-            .title("미리보기")
-            .inner_size(900.0, 680.0)
-            .min_inner_size(480.0, 360.0)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .focused(false)
-            .visible(false)
-            .center()
-            .build()
-        {
-            Ok(w) => w,
-            Err(e) => return log(&format!("미리보기 창 만들기 실패: {e}")),
-        },
-    };
+    let existed = app.get_webview_window("peek").is_some();
+    let Some(win) = peek_window(app) else { return };
+    // 이미 떠 있던 창에는 바로 알리고, 방금 만든 창은 화면 쪽이 준비되면 peek_path로 가져간다.
+    if existed {
+        let _ = win.emit("peek-open", path);
+    }
     // 탐색기의 초점을 뺏지 않고 보여 준다(방향키로 계속 다른 파일을 고를 수 있게).
     if let Ok(h) = win.hwnd() {
         let hwnd = HWND(h.0 as _);
@@ -305,6 +551,7 @@ fn show(app: &AppHandle, path: &str) {
 
 pub fn hide(app: &AppHandle) {
     VISIBLE.store(false, Ordering::SeqCst);
+    *crate::PEEK_PATH.lock().unwrap() = None;
     if let Some(w) = app.get_webview_window("peek") {
         // show()에서 Win32로 직접 띄웠으므로 숨길 때도 직접 숨긴다(창 라이브러리는 이 창을 숨겨진 것으로 알고 있다).
         match w.hwnd() {
