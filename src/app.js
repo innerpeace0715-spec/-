@@ -657,8 +657,7 @@ async function mediaFail(name, path, info, errs, convErr, seq) {
   const named = [...new Set(codecs.map((c) => CODEC_NAME[c] ?? c))];
   const hevc = codecs.some((c) => c === "hvc1" || c === "hev1");
   let msg;
-  if (hevc && convErr && !/codec-not-found/.test(convErr)) msg = `HEVC(H.265)로 저장된 동영상인데 재생할 수 있게 바꾸지 못했습니다. (${convErr}) 기본 앱으로 열어 보세요.`;
-  else if (hevc) msg = "HEVC(H.265)로 저장된 동영상입니다(아이폰 촬영 영상 등). 이 PC에는 HEVC 코덱이 없어 재생할 수 없습니다. Microsoft Store의 ‘HEVC 비디오 확장’을 설치하면 재생될 수 있습니다.";
+  if (hevc) msg = "HEVC(H.265)로 저장된 동영상입니다(아이폰 촬영 영상 등). 이 PC에서는 앱 화면이 HEVC를 풀지 못하고 Windows 변환기로도 바꾸지 못했습니다. Microsoft Store의 ‘HEVC 비디오 확장’을 설치하면 재생될 수 있습니다. 지금은 기본 앱(곰플레이어 등)으로 열어 보세요.";
   else msg = `이 PC에서는 이 형식${named.length ? `(${named.join(" · ")})` : "(코덱)"}을 재생할 수 없습니다. 기본 앱으로 열어 보세요.`;
   showInfo(name, path, info, msg);
 }

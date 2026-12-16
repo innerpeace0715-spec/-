@@ -115,41 +115,69 @@ fn transcode(_src: &Path, _dst: &Path, _audio: bool) -> Result<(), String> {
     Err("Windows에서만 됩니다".into())
 }
 
+/// 소리 트랙이 있는가(코덱을 읽을 수 없으면 있다고 본다).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn has_audio(path: &Path) -> bool {
+    const VIDEO: [&str; 12] = ["hvc1", "hev1", "avc1", "avc3", "av01", "vp09", "mp4v", "apcn", "apch", "ap4h", "dvh1", "dvhe"];
+    let codecs = probe(&path.to_string_lossy());
+    codecs.is_empty() || codecs.iter().any(|c| !VIDEO.contains(&c.as_str()) && c != "tmcd" && c != "text" && c != "tx3g")
+}
+
 #[cfg(windows)]
 fn transcode(src: &Path, dst: &Path, audio: bool) -> Result<(), String> {
     use windows::core::HSTRING;
-    use windows::Media::MediaProperties::{AudioEncodingQuality, MediaEncodingProfile, VideoEncodingQuality};
+    use windows::Media::MediaProperties::{AudioEncodingProperties, AudioEncodingQuality, MediaEncodingProfile, VideoEncodingQuality};
     use windows::Media::Transcoding::{MediaTranscoder, TranscodeFailureReason};
     use windows::Storage::{CreationCollisionOption, StorageFile, StorageFolder};
 
-    let run = || -> windows::core::Result<Result<(), String>> {
-        let input = StorageFile::GetFileFromPathAsync(&HSTRING::from(src.as_os_str()))?.join()?;
-        let folder = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(dst.parent().unwrap_or(Path::new(".")).as_os_str()))?.join()?;
-        let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let output = folder.CreateFileAsync(&HSTRING::from(name), CreationCollisionOption::ReplaceExisting)?.join()?;
-        let profile = if audio {
-            MediaEncodingProfile::CreateM4a(AudioEncodingQuality::High)?
-        } else {
-            MediaEncodingProfile::CreateMp4(VideoEncodingQuality::Auto)?
-        };
-        let tc = MediaTranscoder::new()?;
-        tc.SetHardwareAccelerationEnabled(true)?;
-        let prep = tc.PrepareFileTranscodeAsync(&input, &output, &profile)?.join()?;
-        if !prep.CanTranscode()? {
-            let why = prep.FailureReason()?;
-            return Ok(Err(if why == TranscodeFailureReason::CodecNotFound {
-                "codec-not-found".to_string()
-            } else if why == TranscodeFailureReason::InvalidProfile {
-                "invalid-profile".to_string()
-            } else {
-                "unknown".to_string()
-            }));
-        }
-        prep.TranscodeAsync()?.join()?;
-        Ok(Ok(()))
+    let sound = audio || has_audio(src);
+    // 시도 순서: (화질, 하드웨어 가속). 실패 이유를 모두 모아 돌려준다.
+    let plans: &[(Option<VideoEncodingQuality>, bool)] = if audio {
+        &[(None, true)]
+    } else {
+        &[(Some(VideoEncodingQuality::Auto), true), (Some(VideoEncodingQuality::Auto), false), (Some(VideoEncodingQuality::HD1080p), false), (Some(VideoEncodingQuality::HD720p), false)]
     };
-    match run() {
-        Ok(r) => r,
-        Err(e) => Err(format!("{} (0x{:08X})", e.message(), e.code().0 as u32)),
+    let mut why = Vec::new();
+    for &(quality, hw) in plans {
+        let run = || -> windows::core::Result<Result<(), String>> {
+            let input = StorageFile::GetFileFromPathAsync(&HSTRING::from(src.as_os_str()))?.join()?;
+            let folder = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(dst.parent().unwrap_or(Path::new(".")).as_os_str()))?.join()?;
+            let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let output = folder.CreateFileAsync(&HSTRING::from(name), CreationCollisionOption::ReplaceExisting)?.join()?;
+            let profile = match quality {
+                Some(q) => MediaEncodingProfile::CreateMp4(q)?,
+                None => MediaEncodingProfile::CreateM4a(AudioEncodingQuality::High)?,
+            };
+            // 소리 트랙이 없는 동영상에 소리 설정을 남겨 두면 변환기가 "알 수 없는 이유"로 거절한다.
+            if !sound {
+                profile.SetAudio(None::<&AudioEncodingProperties>)?;
+            }
+            let tc = MediaTranscoder::new()?;
+            tc.SetHardwareAccelerationEnabled(hw)?;
+            let prep = tc.PrepareFileTranscodeAsync(&input, &output, &profile)?.join()?;
+            if !prep.CanTranscode()? {
+                let r = prep.FailureReason()?;
+                return Ok(Err(if r == TranscodeFailureReason::CodecNotFound {
+                    "codec-not-found".to_string()
+                } else if r == TranscodeFailureReason::InvalidProfile {
+                    "invalid-profile".to_string()
+                } else {
+                    "unknown".to_string()
+                }));
+            }
+            prep.TranscodeAsync()?.join()?;
+            Ok(Ok(()))
+        };
+        let r = match run() {
+            Ok(r) => r,
+            Err(e) => Err(format!("{} (0x{:08X})", e.message(), e.code().0 as u32)),
+        };
+        match r {
+            Ok(()) => return Ok(()),
+            Err(e) => why.push(format!("{}{}:{e}", quality.map(|q| format!("{}", q.0)).unwrap_or("m4a".into()), if hw { "+hw" } else { "" })),
+        }
     }
+    // 코덱이 없다는 답이 하나라도 있으면 그것을 앞에 둔다(화면이 안내 문구를 고른다).
+    let all = why.join(" / ");
+    Err(if all.contains("codec-not-found") { format!("codec-not-found ({all}, 소리={sound})") } else { format!("{all} (소리={sound})") })
 }
