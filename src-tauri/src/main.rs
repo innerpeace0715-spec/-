@@ -125,8 +125,9 @@ fn media_probe(path: String) -> Vec<String> {
 
 /// 화면이 못 트는 파일을 Windows 변환기로 H.264·AAC로 바꾼 임시 파일 경로.
 #[tauri::command(async)]
-fn media_convert(path: String, audio: bool) -> Result<String, String> {
-    let r = media::convert(&path, audio);
+fn media_convert(app: AppHandle, path: String, audio: bool) -> Result<String, String> {
+    let ffmpeg = app.path().resource_dir().ok().map(|d| d.join("bin").join("ffmpeg.exe"));
+    let r = media::convert(&path, audio, ffmpeg);
     #[cfg(windows)]
     quick::log(&format!("media_convert {path} -> {r:?}"));
     r

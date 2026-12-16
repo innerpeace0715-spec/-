@@ -89,7 +89,7 @@ fn cache_name(path: &str, audio: bool) -> Result<String, String> {
 }
 
 /// 재생할 수 있는 형식으로 바꾼 파일의 경로. 이미 바꿔 둔 것이 있으면 그것을 돌려준다.
-pub fn convert(path: &str, audio: bool) -> Result<String, String> {
+pub fn convert(path: &str, audio: bool, ffmpeg: Option<PathBuf>) -> Result<String, String> {
     let dir = cache_dir();
     let name = cache_name(path, audio)?;
     let out = dir.join(&name);
@@ -98,16 +98,64 @@ pub fn convert(path: &str, audio: bool) -> Result<String, String> {
     }
     let part = dir.join(format!("part-{name}"));
     let _ = std::fs::remove_file(&part);
-    match transcode(Path::new(path), &part, audio) {
-        Ok(()) => {
+    // 1) Windows 변환기(코덱이 있으면 빠르다) 2) 앱에 든 FFmpeg(HEVC 해독기 포함)
+    let mut why = match transcode(Path::new(path), &part, audio) {
+        Ok(()) if part.metadata().map(|m| m.len() > 0).unwrap_or(false) => {
             std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
-            Ok(out.to_string_lossy().into_owned())
+            return Ok(out.to_string_lossy().into_owned());
         }
-        Err(e) => {
-            let _ = std::fs::remove_file(&part);
-            Err(e)
+        Ok(()) => "windows: 빈 결과".to_string(),
+        Err(e) => format!("windows: {e}"),
+    };
+    let _ = std::fs::remove_file(&part);
+    if let Some(exe) = ffmpeg.filter(|p| p.is_file()) {
+        let encoders: &[&str] = if audio { &["none"] } else { &["libopenh264", "h264_mf"] };
+        for enc in encoders {
+            match run_ffmpeg(&exe, Path::new(path), &part, audio, enc) {
+                Ok(()) => {
+                    std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
+                    return Ok(out.to_string_lossy().into_owned());
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&part);
+                    why.push_str(&format!(" / ffmpeg {enc}: {e}"));
+                }
+            }
         }
+    } else {
+        why.push_str(" / ffmpeg 없음");
     }
+    Err(why)
+}
+
+/// 앱에 든 FFmpeg로 H.264(영상)·AAC(소리) mp4를 만든다. 아이폰 영상의 회전은 FFmpeg가 알아서 바로 세운다.
+fn run_ffmpeg(exe: &Path, src: &Path, dst: &Path, audio: bool, enc: &str) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i"]).arg(src);
+    if audio {
+        cmd.args(["-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "256k"]);
+    } else {
+        // 긴 쪽을 1920으로 줄인다(4K는 변환이 너무 오래 걸린다). 10비트 HDR도 8비트로.
+        let vf = "scale='if(gte(iw,ih),min(iw,1920),-2)':'if(gte(iw,ih),-2,min(ih,1920))'";
+        let pix = if enc == "h264_mf" { "nv12" } else { "yuv420p" };
+        cmd.args(["-map", "0:v:0", "-map", "0:a:0?", "-vf"]).arg(format!("{vf},format={pix}"));
+        cmd.args(["-c:v", enc, "-b:v", "6M", "-c:a", "aac", "-b:a", "192k"]);
+    }
+    cmd.args(["-movflags", "+faststart", "-f", "mp4"]).arg(dst);
+    cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: 검은 창이 뜨지 않게
+    }
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    let ok = out.status.success() && dst.metadata().map(|m| m.len() > 1024).unwrap_or(false);
+    if ok {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let tail: String = err.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
+    Err(format!("{} {}", out.status, tail.chars().take(300).collect::<String>()))
 }
 
 #[cfg(not(windows))]

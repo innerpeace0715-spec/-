@@ -612,7 +612,7 @@ function openMedia(src, name, path, audio = false, info = null, isUrl = false) {
       if (changed || isUrl || !T) return mediaFail(name, path, info, errs, null, seq);
       // 화면(WebView2)이 못 트는 코덱이면 Windows 변환기로 H.264·AAC로 바꿔서 튼다.
       changed = true;
-      toast("이 PC에서 바로 재생할 수 없는 형식이라 재생할 수 있게 바꾸는 중…", 0);
+      toast("이 PC에서 바로 재생할 수 없는 형식(예: 아이폰 HEVC)이라 재생할 수 있게 바꾸는 중… 처음 한 번만 걸리고, 길이에 따라 시간이 걸릴 수 있습니다.", 0);
       try {
         const out = await T.core.invoke("media_convert", { path, audio });
         if (seq !== openSeq) return;
@@ -657,7 +657,7 @@ async function mediaFail(name, path, info, errs, convErr, seq) {
   const named = [...new Set(codecs.map((c) => CODEC_NAME[c] ?? c))];
   const hevc = codecs.some((c) => c === "hvc1" || c === "hev1");
   let msg;
-  if (hevc) msg = "HEVC(H.265)로 저장된 동영상입니다(아이폰 촬영 영상 등). 이 PC에서는 앱 화면이 HEVC를 풀지 못하고 Windows 변환기로도 바꾸지 못했습니다. Microsoft Store의 ‘HEVC 비디오 확장’을 설치하면 재생될 수 있습니다. 지금은 기본 앱(곰플레이어 등)으로 열어 보세요.";
+  if (hevc) msg = "HEVC(H.265)로 저장된 동영상인데 재생할 수 있게 바꾸지 못했습니다. 기본 앱(곰플레이어 등)으로 열어 보세요. 트레이 메뉴의 진단 로그에 원인이 남아 있습니다.";
   else msg = `이 PC에서는 이 형식${named.length ? `(${named.join(" · ")})` : "(코덱)"}을 재생할 수 없습니다. 기본 앱으로 열어 보세요.`;
   showInfo(name, path, info, msg);
 }
