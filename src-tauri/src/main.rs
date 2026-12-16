@@ -3,6 +3,8 @@
 mod office;
 mod winocr;
 #[cfg(windows)]
+mod explorer;
+#[cfg(windows)]
 mod quick;
 
 use std::path::PathBuf;
@@ -37,6 +39,36 @@ fn read_file(path: String, max: Option<u64>) -> Result<Response, String> {
         let _ = std::fs::remove_file(p);
     }
     Ok(Response::new(data))
+}
+
+/// 파일의 앞부분만 읽는다(형식을 알아보는 데 쓴다).
+#[tauri::command(async)]
+fn read_head(path: String, len: u64) -> Result<Response, String> {
+    use std::io::Read;
+    let f = std::fs::File::open(&path).map_err(|e| format!("{path}: {e}"))?;
+    let mut buf = Vec::new();
+    f.take(len.min(4 * 1024 * 1024)).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    Ok(Response::new(buf))
+}
+
+/// 파일·폴더 정보: 크기, 수정한 때(밀리초), 폴더인가, 폴더면 들어 있는 항목 수.
+#[tauri::command(async)]
+fn file_info(path: String) -> Result<serde_json::Value, String> {
+    let meta = std::fs::metadata(&path).map_err(|e| format!("{path}: {e}"))?;
+    let ms = |t: std::io::Result<std::time::SystemTime>| {
+        t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64)
+    };
+    let (files, dirs) = if meta.is_dir() {
+        std::fs::read_dir(&path)
+            .map(|rd| rd.flatten().take(100_000).fold((0u64, 0u64), |(f, d), e| if e.file_type().is_ok_and(|t| t.is_dir()) { (f, d + 1) } else { (f + 1, d) }))
+            .unwrap_or((0, 0))
+    } else {
+        (0, 0)
+    };
+    Ok(serde_json::json!({
+        "size": meta.len(), "modified": ms(meta.modified()), "created": ms(meta.created()),
+        "dir": meta.is_dir(), "files": files, "dirs": dirs,
+    }))
 }
 
 /// 본문(바이너리)을 `x-path` 헤더(퍼센트 인코딩된 UTF-8 경로)에 저장한다. 뷰어 창만 쓸 수 있다.
@@ -316,7 +348,7 @@ fn main() {
             Some(vec!["--hidden"]),
         ))
         .invoke_handler(tauri::generate_handler![
-            read_file, write_file, initial_file, quit, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
+            read_file, read_head, file_info, write_file, initial_file, quit, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
             peek_path, peek_hide, open_in_main
         ])
         .setup(|app| {

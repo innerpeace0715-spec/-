@@ -10,7 +10,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
@@ -18,25 +17,18 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, IServiceProvider, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER,
-    COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Children, UIA_ComboBoxControlTypeId, UIA_NamePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_ListItemControlTypeId,
+    CUIAutomation, IUIAutomation, UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, MAPVK_VK_TO_VSC, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
     VK_RIGHT, VK_RWIN, VK_SHIFT, VK_UP,
 };
-use windows::Win32::UI::Shell::{
-    IFolderView, IPersistFolder2, IShellBrowser, IShellItemArray, IShellWindows, SHGetPathFromIDListEx, ShellWindows, GPFIDL_DEFAULT, SID_STopLevelBrowser, SIGDN_FILESYSPATH,
-    SIGDN_NORMALDISPLAY, SVGIO_ALLVIEW, SVGIO_FLAG_VIEWORDER, SVGIO_SELECTION, _SVGIO,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, FindWindowExW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    CallNextHookEx, DispatchMessageW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
     GetGUIThreadInfo, GetMessageW, GetParent, GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, SetWindowPos,
     SetWindowsHookExW, ShowWindow, TranslateMessage, WindowFromPoint, GA_ROOT, GUITHREADINFO, HWND_TOPMOST,
     KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
@@ -155,7 +147,7 @@ fn in_file_list(mut h: HWND) -> bool {
     false
 }
 
-fn cursor() -> POINT {
+pub fn cursor() -> POINT {
     let mut pt = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut pt);
@@ -389,7 +381,7 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                 let moved = NAV_POS.load(Ordering::Relaxed) != pack(cursor());
                 let over = cursor_over_list(fg);
                 log(&format!("키 받음: 마우스 움직임={moved} 커서가 목록 위={over}"));
-                let (hovered, selected) = pick(uia.as_ref(), fg, moved, true);
+                let (hovered, selected) = crate::explorer::pick(uia.as_ref(), fg, moved && over, true);
                 match hovered.clone().or_else(|| selected.clone()) {
                     Some(path) => {
                         log(&format!("미리보기 표시 ({})", if hovered.is_some() { "커서 아래 파일" } else { "고른 파일" }));
@@ -419,7 +411,7 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                     continue;
                 }
                 {
-                    let sel = pick(None, fg, false, false).1;
+                    let sel = crate::explorer::pick(uia.as_ref(), fg, false, false).1;
                     if sel != last_sel {
                         last_sel = sel.clone();
                         if let Some(path) = sel {
@@ -456,278 +448,6 @@ pub fn log(s: &str) {
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{s}");
-    }
-}
-
-/// 탐색기 창의 탭 하나: 폴더 보기, 그 폴더의 실제 경로(가상 폴더면 없음), 지금 보이는 탭인가.
-struct View {
-    folder: IFolderView,
-    dir: Option<std::path::PathBuf>,
-    active: bool,
-}
-
-/// 탐색기 창(fg)에 딸린 폴더 보기들. 지금 보이는 탭이 맨 앞에 온다.
-/// 창을 짝짓지 못하면(윈도우 판에 따라 창 구조가 다르다) 열려 있는 모든 탐색기 보기를 후보로 돌려준다.
-fn views(fg: HWND, verbose: bool) -> Vec<View> {
-    let mut out = Vec::new();
-    let mut others = Vec::new();
-    let mut notes = Vec::new();
-    unsafe {
-        let windows: IShellWindows = match CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER) {
-            Ok(w) => w,
-            Err(e) => {
-                log(&format!("탐색기 창 목록을 얻지 못했습니다: {e}"));
-                return out;
-            }
-        };
-        // 윈도우 11의 탭: 한 창에 탭마다 항목이 따로 있고, 보이는 탭의 창이 자식 중 맨 앞에 온다.
-        let active_tab = FindWindowExW(Some(fg), None, w!("ShellTabWindowClass"), PCWSTR::null()).ok();
-        let count = windows.Count().unwrap_or(0);
-        for i in 0..count {
-            let step = (|| -> windows::core::Result<(HWND, IFolderView)> {
-                let disp = windows.Item(&VARIANT::from(i))?;
-                let browser = disp.cast::<IServiceProvider>()?.QueryService::<IShellBrowser>(&SID_STopLevelBrowser)?;
-                let hwnd = browser.GetWindow()?;
-                Ok((hwnd, browser.QueryActiveShellView()?.cast()?))
-            })();
-            let (hwnd, folder) = match step {
-                Ok(v) => v,
-                Err(e) => {
-                    notes.push(format!("#{i} 실패 {e}"));
-                    continue;
-                }
-            };
-            let related = hwnd == fg || GetAncestor(hwnd, GA_ROOT) == fg;
-            let active = related && active_tab.map(|t| hwnd == t).unwrap_or(true);
-            let dir = view_dir(&folder);
-            notes.push(format!(
-                "#{i} {}{} 폴더={}",
-                class_name(hwnd),
-                if active { " (보이는 탭)" } else if related { " (같은 창)" } else { "" },
-                if dir.is_some() { "있음" } else { "가상" }
-            ));
-            let v = View { folder, dir, active };
-            if related {
-                out.push(v);
-            } else {
-                others.push(v);
-            }
-        }
-        out.sort_by_key(|v| !v.active);
-        if out.is_empty() {
-            notes.push("이 창과 짝지은 보기가 없어 모든 탐색기 보기를 후보로 씁니다".into());
-            out = others;
-        }
-        if verbose {
-            log(&format!("탐색기 보기 {count}개: {}", notes.join(" / ")));
-        }
-    }
-    out
-}
-
-/// 폴더 보기가 보여 주는 폴더의 실제 경로.
-fn view_dir(folder: &IFolderView) -> Option<std::path::PathBuf> {
-    unsafe {
-        if let Ok(pf) = folder.GetFolder::<IPersistFolder2>() {
-            if let Ok(pidl) = pf.GetCurFolder() {
-                let mut buf = [0u16; 1024];
-                let ok = SHGetPathFromIDListEx(pidl, &mut buf, GPFIDL_DEFAULT).as_bool();
-                CoTaskMemFree(Some(pidl as _));
-                if ok {
-                    let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
-                    if n > 0 {
-                        return Some(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n])));
-                    }
-                }
-            }
-        }
-        // 안 되면 목록 첫 항목의 위치로 짐작한다.
-        let items: IShellItemArray = folder.Items(SVGIO_ALLVIEW).ok()?;
-        let first = item_path(&items, 0)?;
-        std::path::Path::new(&first).parent().map(|p| p.to_path_buf())
-    }
-}
-
-fn item_path(items: &IShellItemArray, i: u32) -> Option<String> {
-    unsafe {
-        let name = items.GetItemAt(i).ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let path = name.to_string().ok();
-        CoTaskMemFree(Some(name.0 as _));
-        path
-    }
-}
-
-/// 보기에서 고른 첫 항목의 경로(탐색기에 직접 묻는다).
-fn view_selection(v: &View, verbose: bool) -> Option<String> {
-    unsafe {
-        match v.folder.Items::<IShellItemArray>(SVGIO_SELECTION) {
-            Ok(items) => {
-                if items.GetCount().unwrap_or(0) == 0 {
-                    return None;
-                }
-                item_path(&items, 0)
-            }
-            Err(e) => {
-                if verbose {
-                    log(&format!("고른 항목을 묻지 못했습니다: {e}"));
-                }
-                None
-            }
-        }
-    }
-}
-
-/// el이나 그 조상 중 목록 항목을 찾아 (이름, 그 항목)을 돌려준다.
-fn list_item(uia: &IUIAutomation, el: IUIAutomationElement, verbose: bool, what: &str) -> Option<(String, IUIAutomationElement)> {
-    unsafe {
-        let walker = uia.ControlViewWalker().ok()?;
-        let mut el = el;
-        let mut chain = Vec::new();
-        for _ in 0..8 {
-            let t = el.CurrentControlType().ok()?;
-            chain.push(t.0.to_string());
-            if t == UIA_ListItemControlTypeId {
-                let name = el.CurrentName().ok()?.to_string();
-                if !name.is_empty() {
-                    return Some((name, el));
-                }
-            }
-            match walker.GetParentElement(&el) {
-                Ok(p) => el = p,
-                Err(_) => break,
-            }
-        }
-        if verbose {
-            log(&format!("{what}: 목록 항목이 아닙니다 (종류 {})", chain.join(">")));
-        }
-        None
-    }
-}
-
-/// 이름(화면에 보이는 이름)에 해당하는 파일을 보기들에서 찾는다.
-fn resolve(uia: &IUIAutomation, list: &[View], name: &str, el: &IUIAutomationElement, verbose: bool) -> Option<String> {
-    // 1) 폴더를 직접 읽는다: 정확히 같은 이름, 없으면 확장자를 뗀 이름이 같은 파일.
-    for v in list {
-        let Some(dir) = &v.dir else { continue };
-        let exact = dir.join(name);
-        if exact.exists() {
-            return Some(exact.to_string_lossy().into_owned());
-        }
-        let Ok(rd) = std::fs::read_dir(dir) else { continue };
-        let mut same: Vec<String> = rd
-            .flatten()
-            .take(50_000)
-            .map(|e| e.path())
-            .filter(|p| p.file_stem().and_then(|s| s.to_str()) == Some(name))
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        match same.len() {
-            0 => continue,
-            1 => return same.pop(),
-            _ => {
-                // 확장자를 숨긴 보기에서 이름이 같은 파일이 여럿: 화면 순서로 가려낸다.
-                if let Some(p) = by_view_order(uia, v, name, el) {
-                    return Some(p);
-                }
-                same.sort();
-                return same.into_iter().next();
-            }
-        }
-    }
-    // 2) 실제 폴더가 아닌 곳(홈, 검색 결과 등): 탐색기에 항목을 하나씩 물어 이름이 같은 것을 찾는다.
-    for v in list.iter().filter(|v| v.dir.is_none()) {
-        if let Some(p) = by_view_order(uia, v, name, el) {
-            return Some(p);
-        }
-    }
-    if verbose {
-        log("이름에 해당하는 파일을 폴더에서 찾지 못했습니다");
-    }
-    None
-}
-
-/// 보기의 항목을 화면 순서대로 물어 보이는 이름이 같은 것을 찾는다. 여럿이면 el이 그중 몇 번째인지로 고른다.
-fn by_view_order(uia: &IUIAutomation, v: &View, name: &str, el: &IUIAutomationElement) -> Option<String> {
-    unsafe {
-        let items: IShellItemArray = v.folder.Items(_SVGIO(SVGIO_ALLVIEW.0 | SVGIO_FLAG_VIEWORDER.0)).ok()?;
-        let count = items.GetCount().ok()?.min(20_000);
-        let mut found: Vec<String> = Vec::new();
-        for i in 0..count {
-            let Ok(item) = items.GetItemAt(i) else { continue };
-            let Ok(disp) = item.GetDisplayName(SIGDN_NORMALDISPLAY) else { continue };
-            let same = disp.to_string().map(|d| d == name).unwrap_or(false);
-            CoTaskMemFree(Some(disp.0 as _));
-            if same {
-                if let Some(path) = item_path(&items, i) {
-                    found.push(path);
-                    if found.len() >= 8 {
-                        break;
-                    }
-                }
-            }
-        }
-        if found.len() > 1 {
-            if let Some(k) = same_name_index(uia, el, name, found.len()) {
-                return Some(found.swap_remove(k));
-            }
-        }
-        found.into_iter().next()
-    }
-}
-
-/// 탐색기 창에서 (커서 아래 파일, 고른 파일)을 알아낸다. hover가 false면 커서 아래는 보지 않는다.
-/// 고른 파일은 탐색기에 직접 묻고, 답이 없으면 초점이 있는 목록 항목의 이름으로 찾는다.
-fn pick(uia: Option<&IUIAutomation>, fg: HWND, hover: bool, verbose: bool) -> (Option<String>, Option<String>) {
-    let list = views(fg, verbose);
-    let mut selected = list.iter().filter(|v| v.active).find_map(|v| view_selection(v, verbose));
-    let mut hovered = None;
-    if let Some(uia) = uia {
-        unsafe {
-            if selected.is_none() && verbose {
-                // 주기적으로 볼 때(verbose가 아닐 때)는 부담을 줄이려고 이 길을 쓰지 않는다.
-                match uia.GetFocusedElement() {
-                    Ok(el) => {
-                        if let Some((name, el)) = list_item(uia, el, verbose, "초점") {
-                            selected = resolve(uia, &list, &name, &el, verbose);
-                        }
-                    }
-                    Err(e) => log(&format!("초점 항목을 얻지 못했습니다: {e}")),
-                }
-            }
-            if hover {
-                match uia.ElementFromPoint(cursor()) {
-                    Ok(el) => {
-                        if let Some((name, el)) = list_item(uia, el, verbose, "커서 아래") {
-                            hovered = resolve(uia, &list, &name, &el, verbose);
-                        }
-                    }
-                    Err(e) => log(&format!("커서 아래 항목을 얻지 못했습니다: {e}")),
-                }
-            }
-        }
-    } else if verbose {
-        log("화면 접근성 기능을 쓸 수 없어 커서 아래 파일은 알 수 없습니다");
-    }
-    (hovered, selected)
-}
-
-/// 화면 목록에서 이름이 같은 항목들 가운데 `hovered`가 몇 번째인지. 항목 수가 `expect`와 다르면(일부가 화면 밖 등) 알 수 없다.
-fn same_name_index(uia: &IUIAutomation, hovered: &IUIAutomationElement, name: &str, expect: usize) -> Option<usize> {
-    unsafe {
-        let parent = uia.ControlViewWalker().ok()?.GetParentElement(hovered).ok()?;
-        let cond = uia.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(name)).ok()?;
-        let all = parent.FindAll(TreeScope_Children, &cond).ok()?;
-        let mut same = Vec::new();
-        for i in 0..all.Length().ok()? {
-            let e = all.GetElement(i).ok()?;
-            if e.CurrentControlType().ok()? == UIA_ListItemControlTypeId {
-                same.push(e);
-            }
-        }
-        if same.len() != expect {
-            return None;
-        }
-        same.iter().position(|e| uia.CompareElements(e, hovered).map(|b| b.as_bool()).unwrap_or(false))
     }
 }
 

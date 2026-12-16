@@ -58,7 +58,7 @@ pub fn to_pdf(path: &str, slot: usize) -> Result<String, String> {
     // 암호 문서는 보이지 않는 암호 창에서 멈추지 않도록 틀린 암호를 줘서 바로 실패하게 한다.
     // 새로 뜬 오피스 프로세스 번호를 .pid 파일에 적어 두어, 시간이 초과되면 그 프로세스만 끝낼 수 있게 한다.
     let (proc_name, body) = match ext.as_str() {
-        "doc" | "docx" => ("WINWORD", r#"try { $a = New-Object -ComObject Word.Application } catch { exit 3 }
+        "doc" | "docx" | "docm" | "dot" | "dotx" | "dotm" | "rtf" | "odt" => ("WINWORD", r#"try { $a = New-Object -ComObject Word.Application } catch { exit 3 }
 Note-Pid
 try {
   $a.Visible = $false; $a.DisplayAlerts = 0; $a.AutomationSecurity = 3
@@ -66,7 +66,7 @@ try {
   $d = $a.Documents.Open($env:MB_IN, $false, $true, $false, 'x')
   try { $d.ExportAsFixedFormat($env:MB_TMP, 17) } finally { $d.Close($false) }
 } finally { $a.Quit() }"#),
-        "xls" | "xlsx" => ("EXCEL", r#"try { $a = New-Object -ComObject Excel.Application } catch { exit 3 }
+        "xls" | "xlsx" | "xlsm" | "xlsb" | "xltx" | "ods" => ("EXCEL", r#"try { $a = New-Object -ComObject Excel.Application } catch { exit 3 }
 Note-Pid
 try {
   $a.Visible = $false; $a.DisplayAlerts = $false; $a.AutomationSecurity = 3; $a.AskToUpdateLinks = $false
@@ -74,7 +74,7 @@ try {
   try { $w.ExportAsFixedFormat(0, $env:MB_TMP) } finally { $w.Close($false) }
 } finally { $a.Quit() }"#),
         // 파워포인트는 실행 중인 것에 붙으므로, 쓰던 파워포인트가 있으면 끄지 않고 보안 설정도 되돌린다.
-        "ppt" | "pptx" => ("POWERPNT", r#"try { $a = New-Object -ComObject PowerPoint.Application } catch { exit 3 }
+        "ppt" | "pptx" | "pptm" | "ppsx" | "pps" | "pot" | "potx" | "odp" => ("POWERPNT", r#"try { $a = New-Object -ComObject PowerPoint.Application } catch { exit 3 }
 Note-Pid
 $had = $a.Presentations.Count; $sec = $a.AutomationSecurity
 try {

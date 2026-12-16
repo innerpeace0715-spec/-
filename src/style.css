@@ -19,7 +19,11 @@
   --on-accent: #ffffff;
   --shadow: 0 10px 34px rgba(30, 40, 80, .14), 0 1px 3px rgba(30, 40, 80, .08);
   --paper-shadow: 0 6px 22px rgba(30, 40, 80, .16), 0 0 1px rgba(30, 40, 80, .25);
-  --blur: blur(30px) saturate(190%);
+  --blur: blur(32px) saturate(185%);
+  --sheen: rgba(255, 255, 255, .5);
+  --rim: rgba(255, 255, 255, .25);
+  --ease: cubic-bezier(.32, .72, 0, 1);
+  --spring: cubic-bezier(.34, 1.36, .64, 1);
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -40,6 +44,8 @@
     --accent: #0a84ff;
     --shadow: 0 10px 34px rgba(0, 0, 0, .42), 0 1px 3px rgba(0, 0, 0, .3);
     --paper-shadow: 0 6px 22px rgba(0, 0, 0, .5), 0 0 1px rgba(0, 0, 0, .6);
+    --sheen: rgba(255, 255, 255, .09);
+    --rim: rgba(255, 255, 255, .04);
   }
 }
 
@@ -62,11 +68,11 @@ body::before {
 @keyframes drift { from { transform: translate3d(-2%, -1.5%, 0) scale(1); } to { transform: translate3d(2%, 2%, 0) scale(1.06); } }
 [hidden] { display: none !important; }
 
-#bar, #side, #find, #region, #toast, #drop, #recentList, dialog {
-  background: var(--glass);
+#bar, #side, #find, #region, #toast, #drop, #recentList button, dialog, #info .card, #audioCard {
+  background: linear-gradient(180deg, var(--sheen), transparent 46%), var(--glass);
   -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
   border: 1px solid var(--edge);
-  box-shadow: var(--shadow), inset 0 1px 0 var(--edge);
+  box-shadow: var(--shadow), inset 0 1px 0 var(--edge), inset 0 -1px 0 var(--rim);
 }
 
 /* ── 떠 있는 도구 막대 ── */
@@ -90,12 +96,12 @@ body::before {
   border: 0; background: transparent; color: inherit; font: inherit;
   height: 32px; border-radius: 10px; cursor: default;
   display: inline-flex; align-items: center; justify-content: center;
-  transition: background-color .14s ease, opacity .14s ease;
+  transition: background-color .16s ease, opacity .16s ease, transform .22s var(--spring), filter .16s ease;
 }
 .ib { width: 32px; flex: none; }
 .tb { padding: 0 13px; min-width: 54px; font-variant-numeric: tabular-nums; }
 .ib:hover, .tb:hover { background: var(--hover); }
-.ib:active, .tb:active { background: var(--press); }
+.ib:active, .tb:active { background: var(--press); transform: scale(.94); }
 .ib:disabled, .tb:disabled { opacity: .32; pointer-events: none; }
 .ib svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; }
 .ib.on { color: var(--accent); }
@@ -103,14 +109,14 @@ body::before {
 @keyframes pulse { from { opacity: 1; } to { opacity: .35; } }
 .tb.accent { background: var(--accent); color: var(--on-accent); font-weight: 600; box-shadow: 0 2px 8px rgba(0, 122, 255, .35), inset 0 1px 0 rgba(255, 255, 255, .3); }
 .tb.accent:hover { background: var(--accent); filter: brightness(1.08); }
-.tb.big { height: 40px; padding: 0 34px; border-radius: 20px; font-size: 15px; }
+.tb.big { height: 42px; padding: 0 38px; border-radius: 21px; font-size: 15px; letter-spacing: -.01em; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* 고른 도구 뒤의 유리 알: 한 방향으로만 조용히 미끄러진다 */
 #indicator {
   position: absolute; z-index: 0; top: 3px; left: 0; width: 32px; height: 32px; border-radius: 10px;
   background: var(--lens); box-shadow: 0 1px 4px rgba(0, 0, 0, .14), inset 0 1px 0 var(--edge);
-  transition: transform .24s cubic-bezier(.2, 0, 0, 1);
+  transition: transform .34s var(--spring);
   pointer-events: none;
 }
 #tools .ib:hover { background: transparent; }
@@ -186,10 +192,19 @@ body.noside #side, body.empty #side { display: none; }
 
 /* 문서(HTML)와 동영상 */
 #frame, #media { display: none; position: absolute; left: 10px; top: 74px; width: calc(100% - 20px); height: calc(100% - 84px); border: 0; border-radius: 16px; overflow: hidden; box-shadow: var(--paper-shadow); }
-#frame { background: #e9e9ee; }
-body[data-kind="html"] #frame { display: block; }
+#frame { background: #f2f2f7; }
+@media (prefers-color-scheme: dark) { #frame { background: #1f1f23; } }
+body[data-kind="html"] #frame { display: block; animation: rise .45s var(--ease) both; }
 body[data-kind="media"] #media { display: flex; align-items: center; justify-content: center; background: #000; }
 #video { max-width: 100%; max-height: 100%; outline: 0; }
+#audioCard { display: none; }
+body[data-kind="media"] #media.audio { background: transparent; box-shadow: none; flex-direction: column; gap: 18px; }
+#media.audio #audioCard { display: flex; flex-direction: column; align-items: center; width: min(420px, 90%); padding: 34px 28px 26px; border-radius: 30px; animation: rise .55s var(--ease) both; }
+#audioArt { width: 168px; height: 168px; border-radius: 30px; display: grid; place-items: center; background: linear-gradient(145deg, #ff5f8f, #a254f7 55%, #3b82f6); box-shadow: 0 22px 40px -12px rgba(120, 60, 220, .55); }
+#audioArt svg { width: 76px; height: 76px; fill: none; stroke: #fff; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+#audioCard h2 { margin: 20px 0 0; font-size: 18px; font-weight: 600; text-align: center; word-break: break-all; }
+#audioCard p { margin: 4px 0 0; color: var(--text2); font-size: 12.5px; }
+#media.audio #video { width: min(420px, 90%); height: 54px; border-radius: 27px; }
 body[data-kind="html"] #viewer, body[data-kind="media"] #viewer,
 body[data-kind="html"] #side, body[data-kind="media"] #side { display: none; }
 body[data-kind="html"] #markup, body[data-kind="media"] #markup, body.peek #markup,
@@ -226,37 +241,98 @@ dialog .tb.accent { background: var(--accent); border-color: transparent; }
 /* ── 시작 화면 ── */
 #start {
   position: absolute; inset: 0; z-index: 4;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 84px 24px 24px; overflow: auto;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 30px; padding: 84px 24px 28px; overflow: auto;
 }
-body:not(.empty) #start { display: none; }
+body:not(.empty) #start, body.info #start { display: none; }
 #drop {
-  width: min(300px, 100%); padding: 44px 36px 40px; text-align: center; border-radius: 32px;
-  transition: transform .2s ease, box-shadow .2s ease, background-color .2s ease;
+  position: relative; width: min(320px, 100%); padding: 48px 36px 40px; text-align: center; border-radius: 36px;
+  display: flex; flex-direction: column; align-items: center;
+  transition: transform .45s var(--spring), box-shadow .3s ease, background-color .3s ease;
+  animation: rise .7s var(--ease) both;
 }
-body.dragging #drop { transform: scale(1.02); background: var(--glass-strong); box-shadow: var(--shadow), 0 0 0 3px var(--accent); }
-#drop img { border-radius: 22px; box-shadow: 0 12px 28px rgba(0, 90, 220, .28); }
-#drop img { display: block; margin: 0 auto 26px; }
-#recent { width: min(460px, 100%); }
-#recent h2 { margin: 0 0 8px 14px; font-size: 12px; font-weight: 600; color: var(--text2); }
-#recentList { list-style: none; margin: 0; padding: 6px; border-radius: 22px; }
-#recentList button {
-  width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left;
-  padding: 8px 12px; border-radius: 15px; display: flex; flex-direction: column; cursor: default; transition: background-color .14s ease;
+#drop .halo {
+  position: absolute; left: 50%; top: 40px; width: 150px; height: 150px; margin-left: -75px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(closest-side, rgba(10, 132, 255, .35), rgba(10, 132, 255, 0));
+  filter: blur(6px); opacity: .8; transition: opacity .3s ease, transform .45s var(--spring);
 }
-#recentList button:hover { background: var(--hover); }
-#recentList small { color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+#drop img { position: relative; display: block; margin: 0 0 30px; border-radius: 24px; box-shadow: 0 18px 34px -8px rgba(0, 70, 200, .45), 0 2px 6px rgba(0, 40, 120, .2); transition: transform .45s var(--spring); }
+#drop:hover img { transform: translateY(-2px) scale(1.03); }
+body.dragging #drop { transform: scale(1.04); box-shadow: var(--shadow), 0 0 0 2px var(--accent), 0 0 46px rgba(10, 132, 255, .45); }
+body.dragging #drop .halo { opacity: 1; transform: scale(1.35); }
+body.dragging #drop img { transform: translateY(-6px) scale(1.08); }
 
-#info { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 84px 24px 24px; text-align: center; }
-#info img { border-radius: 16px; box-shadow: 0 10px 24px rgba(0, 90, 220, .25); }
-#info h2 { margin: 12px 0 0; font-size: 18px; font-weight: 600; word-break: break-all; } #info p { margin: 0; color: var(--text2); }
+#recent { width: min(720px, 100%); animation: rise .7s .08s var(--ease) both; }
+#recent h2 { margin: 0 0 10px 6px; font-size: 13px; font-weight: 600; color: var(--text2); letter-spacing: -.01em; }
+#recentList { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+#recentList li { animation: rise .6s calc(.12s + var(--i) * .04s) var(--ease) both; }
+#recentList button {
+  position: relative; width: 100%; height: 100%; color: inherit; font: inherit; text-align: left;
+  padding: 12px 34px 12px 12px; border-radius: 18px; cursor: default;
+  display: grid; grid-template-columns: 34px 1fr; grid-template-rows: auto auto; column-gap: 11px; align-items: center;
+  transition: transform .4s var(--spring), background-color .2s ease, box-shadow .25s ease;
+}
+#recentList button:hover { transform: translateY(-2px); background-color: var(--glass-strong); box-shadow: var(--shadow), 0 10px 26px rgba(30, 40, 80, .12), inset 0 1px 0 var(--edge); }
+#recentList button:active { transform: scale(.98); }
+#recentList .ficon { grid-row: 1 / 3; width: 34px; height: 42px; }
+#recentList .ficon .badge { font-size: 7.5px; bottom: 6px; }
+#recentList .name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#recentList small { color: var(--text2); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#recentList .x {
+  position: absolute; right: 8px; top: 50%; width: 20px; height: 20px; margin-top: -10px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 14px; line-height: 1; color: var(--text2); background: var(--hover);
+  opacity: 0; transition: opacity .2s ease;
+}
+#recentList button:hover .x { opacity: 1; }
+#recentList .x:hover { background: var(--press); color: var(--text); }
+@keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.97); } }
+
+/* ── 파일 아이콘: 확장자 배지가 붙은 종이 ── */
+.ficon { position: relative; width: 64px; height: 80px; flex: none; --tone: #8e8e93; --tone2: #636366; }
+.ficon svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 6px 10px rgba(0, 0, 0, .16)); }
+.ficon .doc .body { fill: var(--tone); }
+.ficon .doc .fold { fill: rgba(255, 255, 255, .45); }
+.ficon .dir { display: none; }
+.ficon.folder .doc { display: none; }
+.ficon.folder .dir { display: block; top: 10%; height: 80%; }
+.ficon .dir .back { fill: #5fa8f5; } .ficon .dir .body { fill: #7cc0ff; }
+.ficon .badge { position: absolute; left: 0; right: 0; bottom: 11px; text-align: center; color: #fff; font-weight: 700; font-size: 12px; letter-spacing: .02em; text-shadow: 0 1px 1px rgba(0, 0, 0, .15); }
+.ficon.blue { --tone: #2f7cf6; } .ficon.green { --tone: #22a559; } .ficon.orange { --tone: #f2791c; } .ficon.red { --tone: #ec4141; }
+.ficon.teal { --tone: #17a7b5; } .ficon.purple { --tone: #9b5de5; } .ficon.yellow { --tone: #e0a400; } .ficon.indigo { --tone: #5b5fe0; } .ficon.gray { --tone: #8e8e93; }
+
+/* ── 정보 카드(미리 볼 수 없는 파일·폴더) ── */
+#info { position: absolute; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center; padding: 84px 24px 24px; overflow: auto; }
+#info .card {
+  width: min(420px, 100%); padding: 34px 30px 24px; border-radius: 30px; text-align: center;
+  display: flex; flex-direction: column; align-items: center; animation: rise .55s var(--ease) both;
+}
+#info .ficon { width: 76px; height: 95px; margin-bottom: 16px; }
+#info .ficon .badge { font-size: 13px; bottom: 13px; }
+#info h2 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -.015em; word-break: break-all; user-select: text; }
+#infoKind { margin: 4px 0 0; color: var(--text2); font-size: 13px; }
+#infoRows { display: grid; grid-template-columns: auto 1fr; gap: 7px 14px; margin: 20px 0 0; padding: 14px 16px; width: 100%; text-align: left; font-size: 12.5px; border-radius: 16px; background: var(--chip); border: 1px solid var(--hair); }
+#infoRows:empty { display: none; }
+#infoRows dt { color: var(--text2); white-space: nowrap; }
+#infoRows dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+#infoMsg { margin: 14px 0 0; color: var(--text2); font-size: 12.5px; }
+#info .row { display: flex; gap: 8px; margin-top: 18px; }
+#info .row:not(:has(:not([hidden]))) { display: none; }
+#info .row .tb { height: 34px; border-radius: 17px; padding: 0 18px; }
+#info .row .tb:not(.accent) { background: var(--chip); border: 1px solid var(--hair); }
+body.peek #info .card { padding: 28px 24px 22px; }
 
 #toast {
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 20;
   max-width: min(560px, 90vw); padding: 10px 18px; border-radius: 22px;
+  animation: toastin .4s var(--spring) both;
 }
+@keyframes toastin { from { opacity: 0; transform: translate(-50%, 12px) scale(.96); } }
 
 /* ── 대화상자 ── */
-dialog { border-radius: 24px; padding: 0; color: var(--text); min-width: 360px; max-height: 86vh; background: var(--glass-strong); }
+dialog { border-radius: 26px; padding: 0; color: var(--text); min-width: 360px; max-height: 86vh; background: linear-gradient(180deg, var(--sheen), transparent 40%), var(--glass-strong); }
+dialog[open] { animation: dlgin .38s var(--spring) both; }
+dialog[open]::backdrop { animation: fadein .25s ease both; }
+@keyframes dlgin { from { opacity: 0; transform: scale(.94); } }
+@keyframes fadein { from { opacity: 0; } }
 dialog::backdrop { background: rgba(0, 0, 0, .22); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
 dialog h3 { margin: 0; padding: 22px 26px 8px; font-size: 18px; font-weight: 600; }
 dialog .body { padding: 4px 26px 18px; display: flex; flex-direction: column; gap: 10px; color: var(--text2); overflow: auto; max-height: 60vh; }

@@ -1,6 +1,6 @@
 // 미리보기: PDF·이미지·문서·동영상을 열고, 보고, 표시하는 뷰어.
 import * as pdfjs from "./vendor/pdf.min.js";
-import { toHtml, sanitize, FRAME_CSS, OFFICE_EXT, HTML_EXT, TEXT_EXT } from "./docs.js";
+import { toHtml, sanitize, FRAME_CSS, OFFICE_EXT, HTML_EXT, TEXT_EXT, kindName, looksText } from "./docs.js";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.js", import.meta.url).href;
 const VENDOR = new URL("./vendor/", import.meta.url).href;
@@ -14,8 +14,10 @@ const LINE = 1.3;
 const HL_ALPHA = 0.4;
 const COLOR_NAME = { "#1b1b1b": "검정", "#e5484d": "빨강", "#f76b15": "주황", "#ffd60a": "노랑", "#30a46c": "초록", "#0090ff": "파랑", "#8e4ec6": "보라" };
 const COLORS = ["#1b1b1b", "#e5484d", "#f76b15", "#ffd60a", "#30a46c", "#0090ff", "#8e4ec6"];
-const IMAGE_EXT = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
-const MEDIA_EXT = ["mp4", "m4v", "webm", "mov", "mkv", "mp3", "wav", "m4a", "ogg", "flac"];
+const IMAGE_EXT = ["png", "jpg", "jpeg", "jfif", "pjpeg", "webp", "gif", "bmp", "dib", "avif", "apng", "svg", "ico", "cur"];
+const VIDEO_EXT = ["mp4", "m4v", "webm", "mov", "mkv", "ogv"];
+const AUDIO_EXT = ["mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "weba"];
+const MEDIA_EXT = [...VIDEO_EXT, ...AUDIO_EXT];
 const ALL_EXT = ["pdf", ...IMAGE_EXT, ...new Set([...OFFICE_EXT, ...HTML_EXT]), ...MEDIA_EXT];
 
 const $ = (id) => document.getElementById(id);
@@ -64,7 +66,7 @@ function toast(msg, ms = 3200) {
 const scale = () => S.zoom * BASE;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const extOf = (name) => (name.match(/\.([^.\\/]+)$/)?.[1] ?? "").toLowerCase();
-const baseName = (p) => p.replace(/^.*[\\/]/, "");
+const baseName = (p) => p.replace(/[\\/]+$/, "").replace(/^.*[\\/]/, "") || p;
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 
 /** 대화상자를 띄우고 누른 단추의 값을 돌려준다. Esc는 null. */
@@ -108,7 +110,7 @@ function openExternal(url) {
 // ───────────────────────── 열기 ─────────────────────────
 async function pickAndOpen() {
   if (!T) return $("filePick").click();
-  const path = await T.dialog.open({ multiple: false, filters: [{ name: "지원하는 파일", extensions: ALL_EXT }] });
+  const path = await T.dialog.open({ multiple: false, filters: [{ name: "모든 파일", extensions: ["*"] }, { name: "문서·이미지·미디어", extensions: ALL_EXT }] });
   if (path) await openPath(path);
 }
 
@@ -119,16 +121,46 @@ let openSeq = 0;
 class Stale extends Error {}
 const fresh = (seq) => { if (seq !== openSeq) throw new Stale(); };
 
+/** 파일 앞부분으로 알아보는 형식 */
+function sniff(h) {
+  const at = (i, ...v) => v.every((x, k) => h[i + k] === x);
+  if (new TextDecoder("latin1").decode(h.subarray(0, 1024)).includes("%PDF-")) return "pdf";
+  if (at(0, 0x89, 0x50, 0x4e, 0x47) || at(0, 0xff, 0xd8, 0xff) || at(0, 0x47, 0x49, 0x46, 0x38) || at(0, 0x42, 0x4d) || (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50))) return "image";
+  if (at(0, 0x50, 0x4b, 0x03, 0x04)) return "zip";
+  if (at(0, 0xd0, 0xcf, 0x11, 0xe0)) return "ole";
+  return looksText(h) ? "text" : null;
+}
+
 async function openPath(path) {
   if (!(await confirmDiscard())) return;
   const seq = ++openSeq;
   const name = baseName(path), ext = extOf(name);
+  let info = null;
   try {
-    // 미리보기 창은 아는 형식만 읽는다(큰 압축 파일·실행 파일을 통째로 읽지 않게).
-    if (PEEK && !ALL_EXT.includes(ext)) return showInfo(name, "미리 볼 수 없는 파일 형식입니다.");
-    const cap = (TEXT_EXT.includes(ext) ? 8 : PEEK ? 400 : 1500) * MB;
+    info = await T.core.invoke("file_info", { path }).catch(() => null);
+    fresh(seq);
+    if (info?.dir) return showInfo(name, path, info);
+    const cap = (TEXT_EXT.includes(ext) ? 16 : PEEK ? 400 : 1500) * MB;
     if (MEDIA_EXT.includes(ext)) {
-      openMedia(T.core.convertFileSrc(path), name, path);
+      openMedia(T.core.convertFileSrc(path), name, path, AUDIO_EXT.includes(ext), info);
+    } else if (!ALL_EXT.includes(ext)) {
+      // 확장자로 모르는 파일: 앞부분을 보고 글이면 글로, PDF·그림이면 그대로, 압축·복합 문서면 안을 열어 본다.
+      const head = info?.size === 0 ? new Uint8Array() : new Uint8Array(await T.core.invoke("read_head", { path, len: 65536 }));
+      fresh(seq);
+      const kind = head.length ? sniff(head) : "text";
+      if (!kind) return showInfo(name, path, info);
+      const bytes = head.length < 65536 ? head : await readPath(path, (kind === "text" ? 16 : 400) * MB);
+      fresh(seq);
+      if (kind === "pdf" || kind === "image") await openBytes(bytes, name, path, seq);
+      else if (kind === "text") await openHtml(bytes, "txt", name, path, seq);
+      else {
+        // zip이면 안에 든 항목 목록을, 복합 문서면 한컴·오피스 형식으로 차례로 시도한다.
+        let ok = false;
+        for (const t of kind === "zip" ? ["docx", "xlsx", "pptx", "hwpx", "zip"] : ["hwp", "doc", "xls", "ppt", "cell"]) {
+          try { await openHtml(bytes, t, name, path, seq); ok = true; break; } catch (e) { if (e instanceof Stale) throw e; }
+        }
+        if (!ok) return showInfo(name, path, info);
+      }
     } else {
       let done = false, why = "";
       if (OFFICE_EXT.includes(ext)) {
@@ -138,8 +170,10 @@ async function openPath(path) {
         let r = await Promise.race([conv, new Promise((res) => setTimeout(() => res(null), quick ? 150 : 2 ** 30))]);
         fresh(seq);
         if (!r) {
-          await openHtml(await readPath(path, cap), ext, name, path, seq, "원본 레이아웃을 불러오는 중…", 0);
-          done = true;
+          try {
+            await openHtml(await readPath(path, cap), ext, name, path, seq, "원본 레이아웃을 불러오는 중…", 0);
+            done = true;
+          } catch (e) { if (e instanceof Stale) throw e; toast("원본 레이아웃을 불러오는 중…", 0); }
           r = await conv;
           fresh(seq);
         }
@@ -149,16 +183,15 @@ async function openPath(path) {
           done = true;
         } else {
           why = r.err;
-          if (!quick) throw new Error(/인터넷/.test(why) ? why : `이 파일을 열려면 Microsoft Office가 필요합니다. (${why})`);
           if (done && !PEEK) toast(/인터넷/.test(why) ? "인터넷에서 받은 문서는 제한된 보기로 표시됩니다." : "제한된 보기로 표시됩니다. 레이아웃이 원본과 다를 수 있습니다.", 5000);
-          else if (done) $("toast").hidden = true;
+          else $("toast").hidden = true;
         }
       }
       if (!done) {
         const bytes = await readPath(path, cap);
         fresh(seq);
         if (HTML_EXT.includes(ext)) await openHtml(bytes, ext, name, path, seq, /인터넷/.test(why) ? "인터넷에서 받은 문서는 제한된 보기로 표시됩니다. 레이아웃이 원본과 다를 수 있습니다." : null);
-        else await openBytes(bytes, name, path, seq);
+        else await openBytes(bytes, name, path, seq, ext);
       }
     }
     if (/miribogi-screen\.bmp$/i.test(path)) { fresh(seq); await startScreenSearch(seq); return; }
@@ -167,8 +200,9 @@ async function openPath(path) {
   } catch (e) {
     if (e instanceof Stale) return;
     $("toast").hidden = true;
-    if (PEEK) showInfo(name, `미리 볼 수 없습니다. (${e?.message ?? e})`);
-    else toast(`파일을 열 수 없습니다. (${e?.message ?? e})`);
+    const msg = String(e?.message ?? e);
+    if (PEEK || !S.kind) showInfo(name, path, info, msg);
+    else toast(`파일을 열 수 없습니다. (${msg})`);
   }
 }
 
@@ -176,12 +210,24 @@ async function openFileObject(file) {
   if (!file || !(await confirmDiscard())) return;
   const seq = ++openSeq;
   const ext = extOf(file.name);
+  const info = { size: file.size, modified: file.lastModified };
   try {
-    if (MEDIA_EXT.includes(ext)) return openMedia(URL.createObjectURL(file), file.name, null);
+    if (MEDIA_EXT.includes(ext)) return openMedia(URL.createObjectURL(file), file.name, null, AUDIO_EXT.includes(ext), info);
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (HTML_EXT.includes(ext)) await openHtml(bytes, ext, file.name, null, seq);
-    else await openBytes(bytes, file.name, null, seq);
-  } catch (e) { if (!(e instanceof Stale)) toast(`파일을 열 수 없습니다. (${e?.message ?? e})`); }
+    else if (ext === "pdf" || IMAGE_EXT.includes(ext)) await openBytes(bytes, file.name, null, seq, ext);
+    else {
+      const kind = bytes.length ? sniff(bytes.subarray(0, 65536)) : "text";
+      if (kind === "pdf" || kind === "image") await openBytes(bytes, file.name, null, seq);
+      else if (kind === "text") await openHtml(bytes, "txt", file.name, null, seq);
+      else if (kind === "zip") await openHtml(bytes, "zip", file.name, null, seq);
+      else showInfo(file.name, null, info);
+    }
+  } catch (e) {
+    if (e instanceof Stale) return;
+    if (!S.kind) showInfo(file.name, null, info, String(e?.message ?? e));
+    else toast(`파일을 열 수 없습니다. (${e?.message ?? e})`);
+  }
 }
 
 /** 열려 있던 문서를 치우고 새 문서의 공통 상태를 잡는다. */
@@ -192,14 +238,14 @@ function resetDoc(kind, name, path) {
   pageIO?.disconnect(); thumbIO?.disconnect();
   pagesEl.replaceChildren(); side.replaceChildren();
   frame.removeAttribute("srcdoc");
-  video.pause(); video.removeAttribute("src"); video.load();
+  video.onerror = null; video.pause(); video.removeAttribute("src"); video.load();
   S.findToken++; S.docToken++;
   if (ocrRun) { ocrRun = null; $("btnOcr").classList.remove("busy"); if (/^텍스트 인식/.test($("toast").textContent)) $("toast").hidden = true; }
   if (screenSide !== null) { document.body.classList.toggle("noside", screenSide); screenSide = null; }
   Object.assign(S, { kind, doc: null, bytes: null, name, path, locked: false, pages: [], undo: [], redo: [], hits: [], hitIdx: -1, current: 0, zoom: 1 });
   document.body.dataset.kind = kind ?? "";
   document.body.classList.toggle("empty", !kind);
-  $("info").hidden = true;
+  $("info").hidden = true; document.body.classList.remove("info");
   $("docName").textContent = name; $("pageInfo").textContent = "";
   $("findCount").textContent = "";
   $("btnZoom").textContent = "100%";
@@ -221,10 +267,54 @@ async function startScreenSearch(seq) {
   toast("검색할 부분을 동그라미로 표시하세요.", 5000);
 }
 
-function showInfo(name, msg) {
+const RUNNABLE = /^(exe|com|scr|msi|msix|appx|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|reg|cpl|jar|pif|application)$/;
+function fmtSize(n) {
+  if (n == null) return "";
+  const u = ["바이트", "KB", "MB", "GB", "TB"];
+  let i = 0, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return i ? `${v.toFixed(v < 10 ? 1 : 0)} ${u[i]}` : `${n.toLocaleString("ko-KR")}바이트`;
+}
+const fmtDate = (ms) => (ms ? new Intl.DateTimeFormat("ko-KR", { dateStyle: "long", timeStyle: "short" }).format(new Date(ms)) : "");
+
+/** 내용을 보여 줄 수 없는 파일·폴더: 정보 카드 */
+function showInfo(name, path, info, msg = "") {
   resetDoc(null, name, null);
-  $("infoName").textContent = name; $("infoMsg").textContent = msg;
+  document.body.classList.add("info");
+  const ext = extOf(name), dir = !!info?.dir;
+  $("infoIcon").className = "ficon " + (dir ? "folder" : fileTone(ext));
+  $("infoBadge").textContent = dir ? "" : (ext || "").toUpperCase().slice(0, 5);
+  $("infoName").textContent = name;
+  $("infoKind").textContent = [kindName(ext, dir), dir ? `항목 ${((info.files ?? 0) + (info.dirs ?? 0)).toLocaleString("ko-KR")}개` : fmtSize(info?.size)].filter(Boolean).join(" · ");
+  const rows = [];
+  if (dir) rows.push(["폴더", `${(info.dirs ?? 0).toLocaleString("ko-KR")}개`], ["파일", `${(info.files ?? 0).toLocaleString("ko-KR")}개`]);
+  else if (info?.size != null && info.size >= 1024) rows.push(["크기", `${fmtSize(info.size)} (${info.size.toLocaleString("ko-KR")}바이트)`]);
+  if (info?.modified) rows.push(["수정한 날짜", fmtDate(info.modified)]);
+  if (info?.created) rows.push(["만든 날짜", fmtDate(info.created)]);
+  if (path) rows.push(["위치", path.replace(/[\\/][^\\/]*$/, "") || path]);
+  $("infoRows").replaceChildren(...rows.flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v, title: v })]));
+  $("infoMsg").textContent = msg;
+  $("infoMsg").hidden = !msg;
+  const canOpen = T?.opener && path && !dir && !RUNNABLE.test(ext);
+  $("infoOpen").hidden = !canOpen;
+  $("infoOpen").onclick = () => T.opener.openPath(path).catch((e) => toast(`열 수 없습니다. (${e})`));
+  $("infoReveal").hidden = !(T?.opener && path);
+  $("infoReveal").onclick = () => T.opener.revealItemInDir(path).catch((e) => toast(`열 수 없습니다. (${e})`));
   $("info").hidden = false;
+}
+
+/** 확장자별 아이콘 색 */
+function fileTone(ext) {
+  const k = kindName(ext);
+  if (/한글|Word/.test(k)) return "blue";
+  if (/스프레드|한셀|CSV/.test(k)) return "green";
+  if (/프레젠|한쇼/.test(k)) return "orange";
+  if (/PDF/.test(k)) return "red";
+  if (/이미지/.test(k)) return "teal";
+  if (/동영상|오디오/.test(k)) return "purple";
+  if (/압축|전자책|디스크/.test(k)) return "yellow";
+  if (/코드|JSON|웹|Markdown/.test(k)) return "indigo";
+  return "gray";
 }
 
 function askPassword(wrong) {
@@ -236,7 +326,26 @@ function askPassword(wrong) {
   });
 }
 
-async function openBytes(bytes, name, path = null, seq = ++openSeq) {
+/** 브라우저가 그대로 못 여는 그림(SVG 등)은 img 요소로 풀어 그린다. */
+async function decodeImage(bytes, ext) {
+  try { return await createImageBitmap(new Blob([bytes])); } catch {}
+  const head = new TextDecoder().decode(bytes.subarray(0, 512));
+  const type = ext === "svg" || /<svg[\s>]/i.test(head) ? "image/svg+xml" : ext === "ico" || ext === "cur" ? "image/x-icon" : ext === "avif" ? "image/avif" : "";
+  const url = URL.createObjectURL(new Blob([bytes], type ? { type } : {}));
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    let w = img.naturalWidth || 800, h = img.naturalHeight || 600;
+    if (type === "image/svg+xml" && Math.max(w, h) < 1200) { const k = 1200 / Math.max(w, h); w = Math.round(w * k); h = Math.round(h * k); }   // 선 그림은 크게 그려 둔다
+    const c = Object.assign(document.createElement("canvas"), { width: w, height: h });
+    c.getContext("2d").drawImage(img, 0, 0, w, h);
+    return await createImageBitmap(c);
+  } catch { throw new Error("지원하지 않는 이미지 형식입니다."); }
+  finally { URL.revokeObjectURL(url); }
+}
+
+async function openBytes(bytes, name, path = null, seq = ++openSeq, ext = extOf(name)) {
   const isPdf = new TextDecoder("latin1").decode(bytes.subarray(0, 1024)).includes("%PDF-");
   let doc = null, pages = [], locked = false;
   if (isPdf) {
@@ -260,9 +369,7 @@ async function openBytes(bytes, name, path = null, seq = ++openSeq) {
     const first = await doc.getPage(1), vp = first.getViewport({ scale: 1 });
     for (let i = 0; i < doc.numPages; i++) pages.push({ pdfPage: i ? null : first, vp: i ? null : vp, w: vp.width, h: vp.height });
   } else {
-    let bitmap;
-    try { bitmap = await createImageBitmap(new Blob([bytes])); }
-    catch { throw new Error("지원하지 않는 파일 형식입니다."); }
+    const bitmap = await decodeImage(bytes, ext);
     pages.push({ bitmap, w: bitmap.width / BASE, h: bitmap.height / BASE });
   }
   if (seq !== openSeq) { doc?.destroy(); throw new Stale(); }
@@ -298,11 +405,11 @@ function ensurePage(p) {
 }
 
 async function openHtml(bytes, ext, name, path, seq = ++openSeq, noteOverride = null, noteMs = 5000) {
-  const { html, note: baseNote, raw } = await toHtml(bytes, ext);
+  const { html, note: baseNote, raw, wide: isWide } = await toHtml(bytes, ext);
   fresh(seq);
   const note = noteOverride ?? baseNote;
   resetDoc("html", name, path);
-  const wide = ext === "xlsx" || ext === "xls" ? " wide" : "";
+  const wide = isWide ? " wide" : "";
   const body = raw ? sanitize(html) : `<div class="sheet${wide}">${sanitize(html)}</div>`;
   frame.srcdoc = `<!doctype html><html lang="ko"><meta charset="utf-8"><style>${FRAME_CSS}</style><body>${body}</body></html>`;
   frame.onload = () => {
@@ -313,8 +420,14 @@ async function openHtml(bytes, ext, name, path, seq = ++openSeq, noteOverride = 
   if (note && !PEEK) toast(note, noteMs); else $("toast").hidden = true;
 }
 
-function openMedia(src, name, path) {
+function openMedia(src, name, path, audio = false, info = null) {
   resetDoc("media", name, path);
+  $("toast").hidden = true;
+  $("media").classList.toggle("audio", audio);
+  $("audioName").textContent = name.replace(/\.[^.]+$/, "");
+  $("audioKind").textContent = [kindName(extOf(name)), fmtSize(info?.size)].filter(Boolean).join(" · ");
+  const seq = openSeq;
+  video.onerror = () => { if (seq === openSeq && S.kind === "media" && video.error && video.getAttribute("src") === src) showInfo(name, path, info, "이 형식의 코덱은 재생할 수 없습니다."); };
   video.src = src;
   video.play().catch(() => {});
 }
@@ -1487,11 +1600,27 @@ function remember(path) {
   localStorage.setItem("recent", JSON.stringify([path, ...recentList().filter((p) => p !== path)].slice(0, 6)));
   showRecent();
 }
+/** 파일 아이콘(확장자 배지가 붙은 문서 모양) */
+function fileIcon(name, dir = false) {
+  const n = $("ficonTpl").content.firstElementChild.cloneNode(true);
+  const ext = extOf(name);
+  n.classList.add(dir ? "folder" : fileTone(ext));
+  n.querySelector(".badge").textContent = dir ? "" : ext.toUpperCase().slice(0, 5);
+  return n;
+}
 function showRecent() {
   const list = T && !PEEK ? recentList() : [];
   $("recent").hidden = !list.length;
-  $("recentList").replaceChildren(...list.map((path) => el("li", {}, el("button", { onclick: () => openPath(path) },
-    el("span", { textContent: baseName(path) }), el("small", { textContent: path })))));
+  $("recentList").replaceChildren(...list.map((path, i) => {
+    const forget = el("span", { className: "x", title: "목록에서 제거", onclick: (e) => {
+      e.stopPropagation();
+      localStorage.setItem("recent", JSON.stringify(recentList().filter((p) => p !== path)));
+      showRecent();
+    } }, "×");
+    const b = el("button", { onclick: () => openPath(path), title: path },
+      fileIcon(baseName(path)), el("span", { className: "name", textContent: baseName(path) }), el("small", { textContent: path.replace(/[\\/][^\\/]*$/, "").replace(/^.*[\\/]/, "") }), forget);
+    return el("li", { style: `--i:${i}` }, b);
+  }));
 }
 
 $("filePick").onchange = (e) => { openFileObject(e.target.files[0]); e.target.value = ""; };
