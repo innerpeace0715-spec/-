@@ -1,5 +1,5 @@
 //! 동영상·소리 파일의 코덱 알아내기, 그리고 화면(WebView2)이 못 트는 파일을
-//! Windows에 들어 있는 변환기(Media Foundation)로 H.264·AAC로 바꾸기.
+//! 앱에 든 FFmpeg(또는 Windows 변환기)로 H.264·AAC로 바꾸기.
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -62,16 +62,31 @@ pub fn probe(path: &str) -> Vec<String> {
     vec![]
 }
 
-/// 변환 결과를 두는 곳(%TEMP%\miribogi-media). 하루 지난 파일은 지운다.
+/// 변환 결과를 두는 곳(%TEMP%\miribogi-media). 7일 지난 파일은 지우고, 모두 합쳐 3GB가 넘으면 오래된 것부터 지운다.
 fn cache_dir() -> PathBuf {
     let dir = std::env::temp_dir().join("miribogi-media");
     let _ = std::fs::create_dir_all(&dir);
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
-            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() > 86_400).unwrap_or(false);
-            if old {
+            let Ok(m) = e.metadata() else { continue };
+            let t = m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            let age = t.elapsed().map(|d| d.as_secs()).unwrap_or(0);
+            let name = e.file_name().to_string_lossy().into_owned();
+            // 만드는 중인 파일(part-)은 하루가 지나야 버려진 것으로 본다.
+            if age > if name.starts_with("part-") { 86_400 } else { 7 * 86_400 } {
                 let _ = std::fs::remove_file(e.path());
+            } else if !name.starts_with("part-") {
+                files.push((t, m.len(), e.path()));
             }
+        }
+    }
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let mut total = 0u64;
+    for (_, len, p) in files {
+        total += len;
+        if total > 3 * 1024 * 1024 * 1024 {
+            let _ = std::fs::remove_file(p);
         }
     }
     dir
@@ -88,50 +103,196 @@ fn cache_name(path: &str, audio: bool) -> Result<String, String> {
     Ok(format!("{:016x}.{}", h.finish(), if audio { "m4a" } else { "mp4" }))
 }
 
-/// 재생할 수 있는 형식으로 바꾼 파일의 경로. 이미 바꿔 둔 것이 있으면 그것을 돌려준다.
-pub fn convert(path: &str, audio: bool, ffmpeg: Option<PathBuf>) -> Result<String, String> {
+// ───────── 변환 작업 ─────────
+// 변환은 뒤에서 돌고, 화면은 만들어지는 파일(조각 mp4)을 앞부분부터 읽어 바로 튼다.
+
+/// 화면에 알려 주는 작업 상태.
+#[derive(serde::Serialize, Clone)]
+pub struct JobInfo {
+    pub name: String,
+    /// 지금 읽을 파일(만드는 중이면 part-…, 끝났으면 완성본)
+    pub file: String,
+    /// 그 파일의 지금 크기
+    pub size: u64,
+    /// "run" 만드는 중, "done" 완성, "fail" 실패
+    pub state: &'static str,
+    /// 처음부터 다시 만들 때마다 1씩 는다(읽던 것을 버려야 한다).
+    pub gen: u32,
+    /// 만드는 중에도 앞부분부터 읽을 수 있는가(조각 mp4)
+    pub stream: bool,
+    pub err: String,
+}
+
+struct Job {
+    info: JobInfo,
+    child: Option<std::process::Child>,
+    cancel: bool,
+    users: u32,
+}
+
+static JOBS: std::sync::Mutex<Option<std::collections::HashMap<String, Job>>> = std::sync::Mutex::new(None);
+
+fn with_jobs<R>(f: impl FnOnce(&mut std::collections::HashMap<String, Job>) -> R) -> R {
+    let mut g = JOBS.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(Default::default))
+}
+
+fn snapshot(j: &Job) -> JobInfo {
+    let mut i = j.info.clone();
+    i.size = std::fs::metadata(&i.file).map(|m| m.len()).unwrap_or(0);
+    i
+}
+
+/// 변환을 시작한다(이미 바꿔 둔 것이 있으면 바로 "done", 같은 파일을 바꾸는 중이면 그 작업).
+pub fn start(path: &str, audio: bool, ffmpeg: Option<PathBuf>) -> Result<JobInfo, String> {
     let dir = cache_dir();
     let name = cache_name(path, audio)?;
     let out = dir.join(&name);
     if out.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-        return Ok(out.to_string_lossy().into_owned());
+        let _ = filetime_touch(&out);
+        let size = out.metadata().map(|m| m.len()).unwrap_or(0);
+        return Ok(JobInfo { name, file: out.to_string_lossy().into_owned(), size, state: "done", gen: 0, stream: false, err: String::new() });
     }
     let part = dir.join(format!("part-{name}"));
-    let _ = std::fs::remove_file(&part);
-    // 1) Windows 변환기(코덱이 있으면 빠르다) 2) 앱에 든 FFmpeg(HEVC 해독기 포함)
-    let mut why = match transcode(Path::new(path), &part, audio) {
-        Ok(()) if part.metadata().map(|m| m.len() > 0).unwrap_or(false) => {
-            std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
-            return Ok(out.to_string_lossy().into_owned());
+    let (info, fresh) = with_jobs(|jobs| {
+        if let Some(j) = jobs.get_mut(&name) {
+            if j.info.state == "run" {
+                j.users += 1;
+                return (snapshot(j), false);
+            }
         }
-        Ok(()) => "windows: 빈 결과".to_string(),
-        Err(e) => format!("windows: {e}"),
-    };
-    let _ = std::fs::remove_file(&part);
-    if let Some(exe) = ffmpeg.filter(|p| p.is_file()) {
-        let encoders: &[&str] = if audio { &["none"] } else { &["libopenh264", "h264_mf"] };
-        for enc in encoders {
-            match run_ffmpeg(&exe, Path::new(path), &part, audio, enc) {
-                Ok(()) => {
-                    std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
-                    return Ok(out.to_string_lossy().into_owned());
-                }
-                Err(e) => {
-                    let _ = std::fs::remove_file(&part);
-                    why.push_str(&format!(" / ffmpeg {enc}: {e}"));
+        let info = JobInfo { name: name.clone(), file: part.to_string_lossy().into_owned(), size: 0, state: "run", gen: 0, stream: false, err: String::new() };
+        jobs.insert(name.clone(), Job { info: info.clone(), child: None, cancel: false, users: 1 });
+        (info, true)
+    });
+    if fresh {
+        let src = PathBuf::from(path);
+        std::thread::spawn(move || work(name, src, audio, ffmpeg.filter(|p| p.is_file()), part, out));
+    }
+    Ok(info)
+}
+
+/// 작업 상태(없으면 실패로).
+pub fn job(name: &str) -> JobInfo {
+    with_jobs(|jobs| match jobs.get(name) {
+        Some(j) => snapshot(j),
+        None => JobInfo { name: name.into(), file: String::new(), size: 0, state: "fail", gen: 0, stream: false, err: "작업 없음".into() },
+    })
+}
+
+/// 화면이 다른 파일로 넘어갔다: 아무도 안 보면 변환을 멈춘다(앱이 띄운 ffmpeg만 끈다).
+pub fn cancel(name: &str) {
+    with_jobs(|jobs| {
+        if let Some(j) = jobs.get_mut(name) {
+            j.users = j.users.saturating_sub(1);
+            if j.users == 0 && j.info.state == "run" {
+                j.cancel = true;
+                if let Some(c) = j.child.as_mut() {
+                    let _ = c.kill();
                 }
             }
         }
-    } else {
-        why.push_str(" / ffmpeg 없음");
-    }
-    Err(why)
+    });
 }
 
-/// 앱에 든 FFmpeg로 H.264(영상)·AAC(소리) mp4를 만든다. 아이폰 영상의 회전은 FFmpeg가 알아서 바로 세운다.
-fn run_ffmpeg(exe: &Path, src: &Path, dst: &Path, audio: bool, enc: &str) -> Result<(), String> {
+/// 최근에 본 변환본이 오래된 것으로 지워지지 않게 수정 시각을 새로 한다.
+fn filetime_touch(p: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new().append(true).open(p)?.set_modified(std::time::SystemTime::now())
+}
+
+enum Plan {
+    Ffmpeg { hw: bool, enc: &'static str },
+    Windows,
+}
+
+fn work(name: String, src: PathBuf, audio: bool, ffmpeg: Option<PathBuf>, part: PathBuf, out: PathBuf) {
+    // 앱에 든 FFmpeg를 먼저(만드는 중에도 틀 수 있고, HEVC 코덱 설치가 필요 없다): 그래픽카드로 풀기 → CPU로 풀기 → Windows 인코더,
+    // 마지막으로 Windows 변환기(코덱이 깔린 PC에서만 된다).
+    let mut plans = Vec::new();
+    if ffmpeg.is_some() {
+        if audio {
+            plans.push(Plan::Ffmpeg { hw: false, enc: "none" });
+        } else {
+            plans.extend([Plan::Ffmpeg { hw: true, enc: "libopenh264" }, Plan::Ffmpeg { hw: false, enc: "libopenh264" }, Plan::Ffmpeg { hw: false, enc: "h264_mf" }]);
+        }
+    }
+    plans.push(Plan::Windows);
+    let mut why: Vec<String> = Vec::new();
+    if ffmpeg.is_none() {
+        why.push("ffmpeg 없음".into());
+    }
+    let cancelled = || with_jobs(|j| j.get(&name).map(|j| j.cancel).unwrap_or(true));
+    for (i, plan) in plans.iter().enumerate() {
+        if cancelled() {
+            why.push("취소".into());
+            break;
+        }
+        let _ = std::fs::remove_file(&part);
+        with_jobs(|j| {
+            if let Some(j) = j.get_mut(&name) {
+                j.info.gen = i as u32 + 1; // 0은 "아직 시작 전"
+                j.info.stream = matches!(plan, Plan::Ffmpeg { .. });
+            }
+        });
+        let t0 = std::time::Instant::now();
+        let r = match plan {
+            Plan::Ffmpeg { hw, enc } => run_ffmpeg(&name, ffmpeg.as_deref().unwrap(), &src, &part, audio, *hw, enc),
+            Plan::Windows => transcode(&src, &part, audio).and_then(|()| {
+                if part.metadata().map(|m| m.len() > 0).unwrap_or(false) { Ok(()) } else { Err("빈 결과".into()) }
+            }),
+        };
+        let label = match plan {
+            Plan::Ffmpeg { hw, enc } => format!("ffmpeg {enc}{}", if *hw { "+gpu" } else { "" }),
+            Plan::Windows => "windows".into(),
+        };
+        match r {
+            Ok(()) if !cancelled() => match std::fs::rename(&part, &out) {
+                Ok(()) => {
+                    log(&format!("media 변환 {} -> {label} {:.1}초", src.display(), t0.elapsed().as_secs_f32()));
+                    with_jobs(|j| {
+                        if let Some(j) = j.get_mut(&name) {
+                            j.info.state = "done";
+                            j.info.file = out.to_string_lossy().into_owned();
+                            j.child = None;
+                        }
+                    });
+                    return;
+                }
+                Err(e) => why.push(format!("{label}: {e}")),
+            },
+            Ok(()) => why.push("취소".into()),
+            Err(e) => why.push(format!("{label}: {e}")),
+        }
+    }
+    let _ = std::fs::remove_file(&part);
+    let err = why.join(" / ");
+    log(&format!("media 변환 실패 {} -> {err}", src.display()));
+    with_jobs(|j| {
+        if let Some(j) = j.get_mut(&name) {
+            j.info.state = "fail";
+            j.info.err = err;
+            j.child = None;
+        }
+    });
+}
+
+fn log(msg: &str) {
+    #[cfg(windows)]
+    crate::quick::log(msg);
+    #[cfg(not(windows))]
+    eprintln!("{msg}");
+}
+
+/// 앱에 든 FFmpeg로 H.264(영상)·AAC(소리) 조각 mp4를 만든다. 조각 mp4는 만드는 중에도 앞부분부터 틀 수 있다.
+/// 아이폰 영상의 회전은 FFmpeg가 알아서 바로 세운다.
+fn run_ffmpeg(name: &str, exe: &Path, src: &Path, dst: &Path, audio: bool, hw: bool, enc: &str) -> Result<(), String> {
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i"]).arg(src);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"]);
+    if hw {
+        // 그래픽카드로 HEVC를 푼다(Store 코덱 없이도 된다). 못 하면 FFmpeg가 알아서 CPU로 푼다.
+        cmd.args(["-hwaccel", "d3d11va"]);
+    }
+    cmd.arg("-i").arg(src);
     if audio {
         cmd.args(["-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "256k"]);
     } else {
@@ -139,23 +300,55 @@ fn run_ffmpeg(exe: &Path, src: &Path, dst: &Path, audio: bool, enc: &str) -> Res
         let vf = "scale='if(gte(iw,ih),min(iw,1920),-2)':'if(gte(iw,ih),-2,min(ih,1920))'";
         let pix = if enc == "h264_mf" { "nv12" } else { "yuv420p" };
         cmd.args(["-map", "0:v:0", "-map", "0:a:0?", "-vf"]).arg(format!("{vf},format={pix}"));
-        cmd.args(["-c:v", enc, "-b:v", "6M", "-c:a", "aac", "-b:a", "192k"]);
+        // 1초마다 키프레임 → 1초 단위 조각: 시작이 빠르고 중간부터 보기도 쉽다.
+        cmd.args(["-c:v", enc, "-b:v", "6M", "-g", "30", "-c:a", "aac", "-b:a", "192k"]);
     }
-    cmd.args(["-movflags", "+faststart", "-f", "mp4"]).arg(dst);
+    cmd.args(["-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4"]).arg(dst);
     cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: 검은 창이 뜨지 않게
     }
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    let ok = out.status.success() && dst.metadata().map(|m| m.len() > 1024).unwrap_or(false);
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut stderr = child.stderr.take();
+    // 끝내기(취소)를 위해 작업에 맡겨 둔다.
+    let kept = with_jobs(|j| match j.get_mut(name) {
+        Some(j) if !j.cancel => {
+            j.child = Some(child);
+            None
+        }
+        _ => Some(child),
+    });
+    if let Some(mut c) = kept {
+        let _ = c.kill();
+        let _ = c.wait();
+        return Err("취소".into());
+    }
+    let mut err = String::new();
+    if let Some(e) = stderr.as_mut() {
+        let _ = e.read_to_string(&mut err);
+    }
+    // stderr가 닫히면 끝난 것: 종료 코드를 받는다.
+    let status = loop {
+        let st = with_jobs(|j| j.get_mut(name).and_then(|j| j.child.as_mut().map(|c| c.try_wait())));
+        match st {
+            Some(Ok(Some(s))) => break Some(s),
+            Some(Ok(None)) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => break None,
+        }
+    };
+    with_jobs(|j| {
+        if let Some(j) = j.get_mut(name) {
+            j.child = None;
+        }
+    });
+    let ok = status.map(|s| s.success()).unwrap_or(false) && dst.metadata().map(|m| m.len() > 1024).unwrap_or(false);
     if ok {
         return Ok(());
     }
-    let err = String::from_utf8_lossy(&out.stderr);
     let tail: String = err.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
-    Err(format!("{} {}", out.status, tail.chars().take(300).collect::<String>()))
+    Err(format!("{} {}", status.map(|s| s.to_string()).unwrap_or_else(|| "종료".into()), tail.chars().take(300).collect::<String>()))
 }
 
 #[cfg(not(windows))]

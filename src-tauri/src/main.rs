@@ -123,14 +123,21 @@ fn media_probe(path: String) -> Vec<String> {
     media::probe(&path)
 }
 
-/// 화면이 못 트는 파일을 Windows 변환기로 H.264·AAC로 바꾼 임시 파일 경로.
+/// 화면이 못 트는 파일을 재생할 수 있게 바꾸기 시작한다(뒤에서 돌고, 화면은 만들어지는 대로 읽어 튼다).
 #[tauri::command(async)]
-fn media_convert(app: AppHandle, path: String, audio: bool) -> Result<String, String> {
+fn media_start(app: AppHandle, path: String, audio: bool) -> Result<media::JobInfo, String> {
     let ffmpeg = app.path().resource_dir().ok().map(|d| d.join("bin").join("ffmpeg.exe"));
-    let r = media::convert(&path, audio, ffmpeg);
-    #[cfg(windows)]
-    quick::log(&format!("media_convert {path} -> {r:?}"));
-    r
+    media::start(&path, audio, ffmpeg)
+}
+
+#[tauri::command]
+fn media_job(name: String) -> media::JobInfo {
+    media::job(&name)
+}
+
+#[tauri::command]
+fn media_cancel(name: String) {
+    media::cancel(&name)
 }
 
 #[tauri::command]
@@ -486,7 +493,7 @@ fn main() {
         ))
         .invoke_handler(tauri::generate_handler![
             read_file, read_head, file_info, write_file, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
-            peek_path, peek_hide, open_in_main, media_probe, media_convert, media_log, save_dir
+            peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, media_log, save_dir
         ])
         .setup(|app| {
             let handle = app.handle().clone();

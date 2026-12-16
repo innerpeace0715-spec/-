@@ -326,7 +326,7 @@ function resetDoc(kind, name, path) {
   pageIO?.disconnect(); thumbIO?.disconnect();
   pagesEl.replaceChildren(); side.replaceChildren();
   frame.removeAttribute("srcdoc");
-  video.onerror = null; video.pause(); video.removeAttribute("src"); video.load();
+  video.onerror = null; video.pause(); video.removeAttribute("src"); video.load(); stopConv();
   S.findToken++; S.docToken++;
   if (ocrRun) { ocrRun = null; if (/^텍스트 인식/.test($("toast").textContent)) $("toast").hidden = true; }
   if (screenSide !== null) { document.body.classList.toggle("noside", screenSide); screenSide = null; }
@@ -607,20 +607,18 @@ function openMedia(src, name, path, audio = false, info = null, isUrl = false) {
   let n = 0, cur = "", changed = false;
   const errs = [];
   const next = async () => {
+    if (n === 0 && !changed && path && !isUrl && T && !audio) {
+      // HEVC인데 이 PC 화면이 못 푸는 것을 이미 안다면 헛시도(몇 초) 없이 곧장 변환으로.
+      const codecs = await T.core.invoke("media_probe", { path }).then((c) => (Array.isArray(c) ? c : [])).catch(() => []);
+      if (seq !== openSeq) return;
+      if (codecs.some((c) => c === "hvc1" || c === "hev1") && !hevcPlays()) { errs.push("HEVC 미지원(바로 변환)"); n = tries.length; }
+    }
     if (seq !== openSeq || S.kind !== "media") return;
     if (n >= tries.length) {
       if (changed || isUrl || !T) return mediaFail(name, path, info, errs, null, seq);
-      // 화면(WebView2)이 못 트는 코덱이면 Windows 변환기로 H.264·AAC로 바꿔서 튼다.
+      // 화면(WebView2)이 못 트는 코덱이면 앱에 든 해독기로 H.264·AAC로 바꾸면서, 만들어지는 대로 앞부분부터 튼다.
       changed = true;
-      toast("이 PC에서 바로 재생할 수 없는 형식(예: 아이폰 HEVC)이라 재생할 수 있게 바꾸는 중… 처음 한 번만 걸리고, 길이에 따라 시간이 걸릴 수 있습니다.", 0);
-      try {
-        const out = await T.core.invoke("media_convert", { path, audio });
-        if (seq !== openSeq) return;
-        if (typeof out !== "string" || !out) throw new Error("변환 결과 없음");
-        $("toast").hidden = true;
-        tries.push(async () => T.core.convertFileSrc(out, "media"), async () => T.core.convertFileSrc(out));
-      } catch (e) { return mediaFail(name, path, info, errs, String(e), seq); }
-      return next();
+      return playConverted(path, audio, seq, errs, (e) => mediaFail(name, path, info, errs, e, seq), (u) => (cur = u));
     }
     try { cur = await tries[n++](); } catch (e) { errs.push(`#${n}:${e?.message ?? e}`); return next(); }
     if (seq !== openSeq) return;
@@ -634,6 +632,7 @@ function openMedia(src, name, path, audio = false, info = null, isUrl = false) {
     if (seq !== openSeq || video.getAttribute("src") !== cur) return;
     if (codecs.some((c) => VIDEO_CODEC.has(c)) && !changed) {
       errs.push(`#${n}:영상 없음(${codecs.join(",")})`);
+      if (codecs.some((c) => c === "hvc1" || c === "hev1")) markHevcBad();
       n = tries.length; video.pause(); video.removeAttribute("src"); video.load();
       return next();
     }
@@ -642,9 +641,152 @@ function openMedia(src, name, path, audio = false, info = null, isUrl = false) {
   video.onerror = () => {
     if (seq !== openSeq || S.kind !== "media" || !video.error || video.getAttribute("src") !== cur) return;
     errs.push(`#${n}:${video.error.code}${video.error.message ? " " + video.error.message : ""}`);
+    if (changed) return conv?.onError?.();   // 바꾼 파일을 트는 중의 오류는 변환 쪽에서 처리
+    if (/hevc|NO_SUPPORTED_STREAMS/i.test(video.error.message ?? "")) markHevcBad();
     next();
   };
   next();
+}
+
+// ───────── 바꾸면서 틀기 ─────────
+// 변환(앱에 든 FFmpeg)은 뒤에서 돌며 조각 mp4를 만들고, 화면은 MediaSource로 만들어진 앞부분부터 바로 튼다.
+// 다 만들어지면 끝을 알려 전체 길이·위치 옮기기가 되고, 메모리가 모자라 앞부분을 버렸으면 완성 파일로 갈아탄다.
+let conv = null;   // { name, seq, onError }
+const HEVC_BAD = "hevcBad";
+/** 이 PC 화면이 HEVC를 풀 수 있는가(한 번 실패했으면 30일 동안 아니라고 본다). */
+function hevcPlays() {
+  try { const t = +localStorage.getItem(HEVC_BAD); if (t && Date.now() - t < 30 * 864e5) return false; } catch {}
+  try { return !!window.MediaSource?.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"'); } catch { return false; }
+}
+function markHevcBad() { try { localStorage.setItem(HEVC_BAD, String(Date.now())); } catch {} }
+function stopConv() {
+  if (conv && conv.name) T?.core.invoke("media_cancel", { name: conv.name }).catch(() => {});
+  conv = null;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** 조각 mp4 머리(moov)에서 MediaSource에 알려 줄 코덱 문자열을 만든다. 아직 머리가 덜 왔으면 null. */
+function fmp4Codecs(b) {
+  const find = (tag, from = 0) => {
+    const t = [...tag].map((c) => c.charCodeAt(0));
+    for (let i = from; i + 4 <= b.length; i++) if (b[i] === t[0] && b[i + 1] === t[1] && b[i + 2] === t[2] && b[i + 3] === t[3]) return i;
+    return -1;
+  };
+  const moov = find("moov");
+  if (moov < 4) return null;
+  const size = ((b[moov - 4] << 24) >>> 0) + (b[moov - 3] << 16) + (b[moov - 2] << 8) + b[moov - 1];
+  if (moov - 4 + size > b.length) return null;   // 머리가 덜 왔다
+  const c = [];
+  const avc = find("avcC", moov);
+  if (avc > 0 && avc + 8 <= b.length) c.push("avc1." + [b[avc + 5], b[avc + 6], b[avc + 7]].map((x) => x.toString(16).padStart(2, "0")).join("").toUpperCase());
+  if (find("mp4a", moov) > 0) c.push("mp4a.40.2");
+  return { codecs: c, video: avc > 0, end: moov - 4 + size };
+}
+/**
+ * 변환을 시작하고 만들어지는 대로 튼다. fail(이유)는 끝내 못 바꿨을 때, setSrc(주소)는 video.src를 바꿀 때 부른다.
+ */
+async function playConverted(path, audio, seq, errs, fail, setSrc) {
+  const live = () => seq === openSeq && S.kind === "media";
+  const say = () => toast("이 PC에서 바로 재생할 수 없는 형식(예: 아이폰 HEVC)이라 재생할 수 있게 바꾸는 중…", 0);
+  let job;
+  try { job = await T.core.invoke("media_start", { path, audio }); } catch (e) { return fail(String(e)); }
+  if (!live()) return T.core.invoke("media_cancel", { name: job?.name ?? "" }).catch(() => {});
+  if (!job || typeof job.name !== "string") return fail("변환 결과 없음");
+  const me = { name: job.name, seq, onError: null };
+  conv = me;
+  const mine = () => live() && conv === me;
+  const playFile = (file, at = 0, paused = false) => {
+    me.onError = () => fail(`변환본 재생 오류 ${video.error?.code ?? ""} ${video.error?.message ?? ""}`);
+    const u = T.core.convertFileSrc(file, "media");
+    setSrc(u); video.src = u;
+    if (at) video.addEventListener("loadedmetadata", () => { video.currentTime = at; }, { once: true });
+    if (!paused) video.play().catch(() => {});
+  };
+  // 이미 바꿔 둔 것: 바로
+  if (job.state === "done") { me.name = ""; $("toast").hidden = true; return playFile(job.file); }
+  say();
+  // 조각 mp4를 MediaSource로 흘려 넣는다. 안 되면(gen이 바뀌거나 오류) 다 만들어질 때까지 기다렸다가 완성본을 튼다.
+  let gen = job.gen, have = 0, sb = null, ms = null, head = new Uint8Array(0), dropped = false, streaming = job.stream && !!window.MediaSource, started = false;
+  const giveUpStream = () => {
+    if (!streaming) return;
+    streaming = false;
+    if (started) { video.pause(); video.removeAttribute("src"); video.load(); started = false; say(); }
+  };
+  me.onError = () => { errs.push("스트리밍 오류"); giveUpStream(); };
+  const append = (buf) => new Promise((res, rej) => {
+    const done = () => { sb.removeEventListener("updateend", done); sb.removeEventListener("error", bad); res(); };
+    const bad = () => { sb.removeEventListener("updateend", done); sb.removeEventListener("error", bad); rej(new Error("append")); };
+    sb.addEventListener("updateend", done); sb.addEventListener("error", bad);
+    try { sb.appendBuffer(buf); } catch (e) { sb.removeEventListener("updateend", done); sb.removeEventListener("error", bad); rej(e); }
+  });
+  const trim = () => new Promise((res) => {
+    // 메모리가 모자라다: 지금 보는 곳 10초 앞까지 버린다(그 앞으로 되감으려면 완성본이 필요해진다).
+    const cut = video.currentTime - 10;
+    if (cut <= 1) return res(false);
+    dropped = true;
+    sb.addEventListener("updateend", () => res(true), { once: true });
+    try { sb.remove(0, cut); } catch { res(false); }
+  });
+  const feed = async (bytes) => {
+    if (!sb) {
+      const h = new Uint8Array(head.length + bytes.length); h.set(head); h.set(bytes, head.length); head = h;
+      const info = fmp4Codecs(head);
+      if (!info) return;
+      const type = `${info.video ? "video" : "audio"}/mp4; codecs="${info.codecs.join(", ")}"`;
+      if (!info.codecs.length || !MediaSource.isTypeSupported(type)) { errs.push(`MSE 미지원 ${type}`); return giveUpStream(); }
+      ms = new MediaSource();
+      const u = URL.createObjectURL(ms);
+      await new Promise((r) => { ms.addEventListener("sourceopen", r, { once: true }); setSrc(u); video.src = u; });
+      sb = ms.addSourceBuffer(type);
+      started = true;
+      bytes = head; head = null;
+      $("toast").hidden = true;
+      video.play().catch(() => {});
+    }
+    for (;;) {
+      try { await append(bytes); return; }
+      catch (e) {
+        if (e?.name === "QuotaExceededError" && (await trim())) continue;
+        // 더 버릴 앞부분도 없다: 넣던 것을 멈추고, 있는 만큼 보다가 다 만들어지면 완성본으로 갈아탄다.
+        if (e?.name === "QuotaExceededError") { streaming = false; dropped = true; return; }
+        errs.push(`append ${e?.name ?? e}`); return giveUpStream();
+      }
+    }
+  };
+  while (mine()) {
+    let st;
+    try { st = await T.core.invoke("media_job", { name: me.name }); } catch (e) { st = { state: "fail", err: String(e) }; }
+    if (!mine()) return;
+    if (st.state === "fail") { conv = null; if (started) { video.pause(); } return fail(st.err || "변환 실패"); }
+    if (st.gen !== gen) {   // 다른 방법으로 처음부터 다시 만든다: 읽던 것을 버린다
+      gen = st.gen; have = 0; head = new Uint8Array(0); sb = null;
+      if (started) giveUpStream();
+      streaming = st.stream && !!window.MediaSource;
+    }
+    if (streaming && st.size > have) {
+      // 새로 생긴 부분을 4MB씩 읽어 넣는다(파일이 이름을 바꿨으면 완성본에서).
+      try {
+        const r = await fetch(T.core.convertFileSrc(st.file, "media"), { headers: { Range: `bytes=${have}-${st.size - 1}` } });
+        if (!r.ok) throw new Error("read " + r.status);
+        const buf = new Uint8Array(await r.arrayBuffer());
+        if (!mine()) return;
+        if (st.gen === gen) { have += buf.length; await feed(buf); }
+      } catch (e) { errs.push(String(e?.message ?? e)); await sleep(150); }
+      if (!mine()) return;
+      if (have < st.size) continue;
+    }
+    if (st.state === "done" && (!streaming || have >= st.size)) {
+      me.name = "";   // 다 만들어졌으니 취소할 것 없음
+      if (streaming && started && !dropped && ms?.readyState === "open") {
+        const end = () => { try { ms.endOfStream(); } catch {} };
+        if (sb.updating) sb.addEventListener("updateend", end, { once: true }); else end();
+        me.onError = () => playFile(st.file, video.currentTime, video.paused);
+        return;
+      }
+      $("toast").hidden = true;
+      return playFile(st.file, started ? video.currentTime : 0, started && video.paused);
+    }
+    await sleep(started ? 300 : 120);
+  }
 }
 
 const VIDEO_CODEC = new Set(["hvc1", "hev1", "avc1", "avc3", "av01", "vp09", "mp4v", "apcn", "apch", "ap4h", "dvh1", "dvhe"]);
