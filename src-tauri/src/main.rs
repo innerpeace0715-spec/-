@@ -96,6 +96,30 @@ fn initial_file() -> Option<String> {
 }
 
 /// 화면 쪽에서 저장 여부를 확인한 뒤 부르는 진짜 끝내기.
+/// 고른 부분의 그림을 Google 렌즈로 바로 보낸다: 그림을 담은 임시 웹 페이지가 기본 브라우저에서 스스로 업로드한다.
+#[tauri::command]
+fn lens_search(png_base64: String) -> Result<(), String> {
+    if png_base64.is_empty() || png_base64.len() > 30_000_000 || !png_base64.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/' || c == b'=') {
+        return Err("그림 자료가 올바르지 않습니다".into());
+    }
+    let html = format!(
+        r#"<!doctype html><html lang="ko"><meta charset="utf-8"><title>Google 렌즈</title>
+<body style="margin:0;height:100vh;display:grid;place-items:center;font:15px 'Segoe UI','Malgun Gothic',sans-serif;color:#5f6368;background:#f8f9fa">Google 렌즈로 보내는 중…
+<form id="f" method="POST" enctype="multipart/form-data"><input type="file" name="encoded_image" id="i" hidden></form>
+<script>
+const b = atob("{png_base64}"), u = new Uint8Array(b.length);
+for (let k = 0; k < b.length; k++) u[k] = b.charCodeAt(k);
+const dt = new DataTransfer(); dt.items.add(new File([u], "image.png", {{ type: "image/png" }}));
+const f = document.getElementById("f"); document.getElementById("i").files = dt.files;
+f.action = "https://lens.google.com/v3/upload?hl=ko&re=df&ep=gsbubb&st=" + Date.now();
+f.submit();
+</script></body></html>"#
+    );
+    let path = std::env::temp_dir().join("miribogi-lens.html");
+    std::fs::write(&path, html).map_err(|e| e.to_string())?;
+    tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn quit(app: AppHandle) {
     app.exit(0);
@@ -190,11 +214,20 @@ fn peek_hide(app: AppHandle) {
     let _ = app;
 }
 
-/// 빠른 미리보기에서 "편집": 미리보기 창을 닫고 뷰어 창에서 연다.
+/// 빠른 미리보기에서 "편집": 뷰어 창에서 열고 미리보기 창을 닫는다(뷰어가 먼저 앞으로 오게).
 #[tauri::command]
 fn open_in_main(app: AppHandle, path: String) {
-    peek_hide(app.clone());
     show_main(&app, Some(path));
+    peek_hide(app);
+}
+
+/// 메인 창 전환 단축키를 키보드 훅에 알려 준다(값: 가상 키 | 조합 키 << 16, 조합 키는 Ctrl=1 Alt=2 Shift=4).
+#[tauri::command]
+fn set_main_key(key: u32) {
+    #[cfg(windows)]
+    quick::set_main_key(key);
+    #[cfg(not(windows))]
+    let _ = key;
 }
 
 fn percent_decode(s: &str) -> Option<String> {
@@ -348,7 +381,7 @@ fn main() {
             Some(vec!["--hidden"]),
         ))
         .invoke_handler(tauri::generate_handler![
-            read_file, read_head, file_info, write_file, initial_file, quit, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
+            read_file, read_head, file_info, write_file, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
             peek_path, peek_hide, open_in_main
         ])
         .setup(|app| {

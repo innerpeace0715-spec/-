@@ -50,10 +50,9 @@ pub fn to_pdf(path: &str, slot: usize) -> Result<String, String> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    // 인터넷에서 받은 문서(영역 표시가 붙은 파일)는 오피스로 열지 않는다. 화면 쪽의 내장 간이 보기가 대신 쓰인다.
-    if std::fs::metadata(format!("{path}:Zone.Identifier")).is_ok() {
-        return Err("인터넷에서 받은 문서".into());
-    }
+    // 인터넷에서 받은 문서(영역 표시가 붙은 파일)는 오피스가 '제한된 보기'로만 열어 PDF로 바꿀 수 없다.
+    // 그래서 영역 표시 없는 임시 사본을 만들어 바꾼다. 매크로는 아래 스크립트에서 항상 끈다.
+    let from_web = std::fs::metadata(format!("{path}:Zone.Identifier")).is_ok();
     // AutomationSecurity 3 = 매크로를 묻지 않고 모두 끔. 문서는 읽기 전용으로 열고,
     // 암호 문서는 보이지 않는 암호 창에서 멈추지 않도록 틀린 암호를 줘서 바로 실패하게 한다.
     // 새로 뜬 오피스 프로세스 번호를 .pid 파일에 적어 두어, 시간이 초과되면 그 프로세스만 끝낼 수 있게 한다.
@@ -126,6 +125,15 @@ function Note-Pid {{
     if missing(app_idx) {
         return Err("Office가 설치되어 있지 않음".into());
     }
+    // 영역 표시(대체 데이터 스트림)는 내용만 새로 쓰면 따라오지 않는다.
+    let copy = dir.join(format!("{key}.src.{ext}"));
+    let input = if from_web {
+        let data = std::fs::read(path).map_err(|e| e.to_string())?;
+        std::fs::write(&copy, data).map_err(|e| e.to_string())?;
+        copy.to_string_lossy().into_owned()
+    } else {
+        path.to_string()
+    };
     let tmp = dir.join(format!("{key}.part.pdf"));
     let pid_file = dir.join(format!("{key}.pid"));
     let _ = std::fs::remove_file(&tmp);
@@ -134,7 +142,7 @@ function Note-Pid {{
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut child = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
-        .env("MB_IN", path)
+        .env("MB_IN", &input)
         .env("MB_TMP", &tmp)
         .env("MB_PID", &pid_file)
         .stdin(Stdio::null())
@@ -175,5 +183,6 @@ function Note-Pid {{
     };
     let _ = std::fs::remove_file(&tmp);
     let _ = std::fs::remove_file(&pid_file);
+    let _ = std::fs::remove_file(&copy);
     result
 }

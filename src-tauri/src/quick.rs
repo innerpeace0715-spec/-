@@ -42,6 +42,8 @@ static VISIBLE: AtomicBool = AtomicBool::new(false);
 /// 단축키: 가상 키 코드 | (Ctrl 1, Alt 2, Shift 4, Win 8) << 16
 static QUICK_KEY: AtomicU32 = AtomicU32::new(0x20);
 static CIRCLE_KEY: AtomicU32 = AtomicU32::new(0x20 | (5 << 16));
+/// "메인 창으로 전환" 키(기본 Ctrl+M). 미리보기가 떠 있고 탐색기가 앞에 있을 때 Enter와 함께 가로챈다.
+static MAIN_KEY: AtomicU32 = AtomicU32::new(0x4D | (1 << 16));
 /// 가로챈 키(뗄 때도 가로채야 짝이 맞는다)와 가로챈 시각.
 static HELD_VK: AtomicU32 = AtomicU32::new(0);
 static HELD_AT: AtomicU32 = AtomicU32::new(0);
@@ -57,6 +59,8 @@ enum Msg {
     Refresh,
     Close,
     Circle,
+    /// 미리보기 중인 파일을 뷰어 창에서 연다(탐색기에서 Enter나 메인 창 키).
+    Main,
     Log(String),
 }
 
@@ -74,6 +78,10 @@ pub fn set_enabled(app: &AppHandle, on: bool) {
         hide(app);
     }
 }
+pub fn set_main_key(key: u32) {
+    MAIN_KEY.store(key, Ordering::SeqCst);
+}
+
 pub fn set_keys(quick: u32, circle: u32) {
     QUICK_KEY.store(quick, Ordering::SeqCst);
     CIRCLE_KEY.store(circle, Ordering::SeqCst);
@@ -287,6 +295,14 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     send(Msg::Circle);
                     return LRESULT(1);
                 }
+                // 미리보기는 초점을 가져가지 않으므로, 떠 있는 동안 탐색기에서 누른 Enter·메인 창 키를 여기서 받는다.
+                if VISIBLE.load(Ordering::Relaxed) && (key == 0x0D || key == MAIN_KEY.load(Ordering::Relaxed)) {
+                    if let Ready::Yes(_) = explorer_ready(false) {
+                        hold();
+                        send(Msg::Main);
+                        return LRESULT(1);
+                    }
+                }
                 if ENABLED.load(Ordering::Relaxed) {
                     let esc = VISIBLE.load(Ordering::Relaxed) && key == VK_ESCAPE.0 as u32;
                     if key == QUICK_KEY.load(Ordering::Relaxed) || esc {
@@ -431,6 +447,13 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                 Ok(path) => crate::show_main(&app, Some(path)),
                 Err(e) => log(&format!("화면 캡처 실패: {e}")),
             },
+            Msg::Main => {
+                if let Some(path) = shown.take() {
+                    log(&format!("메인 창에서 엽니다: {path}"));
+                    crate::show_main(&app, Some(path));
+                    hide(&app);
+                }
+            }
             Msg::Log(s) => log(&s),
         }
     }
