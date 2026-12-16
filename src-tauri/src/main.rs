@@ -365,6 +365,70 @@ fn build_tray(app: &AppHandle, quick_on: bool, auto_on: bool) -> tauri::Result<(
     Ok(())
 }
 
+/// 동영상·소리 파일을 조금씩 읽어 주는 주소(media://). 재생 위치를 옮길 때 필요한 부분 요청(Range)을 받는다.
+/// 미디어 파일만 열어 준다(다른 파일은 읽지 못하게).
+const MEDIA_EXT: &[&str] = &["mp4", "m4v", "mov", "webm", "mkv", "ogv", "3gp", "mpg", "mpeg", "ts", "m2ts", "avi", "wmv",
+    "mp3", "wav", "m4a", "m4b", "aac", "ogg", "oga", "opus", "flac", "weba", "wma"];
+fn media_response(req: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    use tauri::http::{header, Response, StatusCode};
+    let fail = |code: StatusCode| Response::builder().status(code).body(Vec::new()).unwrap();
+    let raw = req.uri().path().trim_start_matches('/');
+    let Some(path) = percent_decode(raw) else { return fail(StatusCode::BAD_REQUEST) };
+    let ext = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !MEDIA_EXT.contains(&ext.as_str()) {
+        return fail(StatusCode::FORBIDDEN);
+    }
+    let Ok(mut f) = std::fs::File::open(&path) else { return fail(StatusCode::NOT_FOUND) };
+    let total = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mime = match ext.as_str() {
+        "mp4" | "m4v" => "video/mp4", "mov" => "video/quicktime", "webm" => "video/webm", "mkv" => "video/x-matroska",
+        "ogv" => "video/ogg", "3gp" => "video/3gpp", "mpg" | "mpeg" => "video/mpeg", "ts" | "m2ts" => "video/mp2t",
+        "avi" => "video/x-msvideo", "wmv" => "video/x-ms-wmv", "mp3" => "audio/mpeg", "wav" => "audio/wav",
+        "m4a" | "m4b" => "audio/mp4", "aac" => "audio/aac", "ogg" | "oga" => "audio/ogg", "opus" => "audio/ogg",
+        "flac" => "audio/flac", "weba" => "audio/webm", "wma" => "audio/x-ms-wma", _ => "application/octet-stream",
+    };
+    const CHUNK: u64 = 4 * 1024 * 1024;
+    // "bytes=시작-끝" (끝은 없을 수 있다)
+    let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| {
+        let v = v.strip_prefix("bytes=")?.split(',').next()?.trim();
+        let (a, b) = v.split_once('-')?;
+        if a.is_empty() {
+            let n: u64 = b.parse().ok()?; // 끝에서 n바이트
+            Some((total.saturating_sub(n), total.saturating_sub(1)))
+        } else {
+            let a: u64 = a.parse().ok()?;
+            Some((a, b.parse().ok().unwrap_or(u64::MAX)))
+        }
+    });
+    let (start, end, partial) = match range {
+        Some((a, _)) if a >= total && total > 0 => {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                .body(Vec::new())
+                .unwrap()
+        }
+        Some((a, b)) => (a, b.min(total.saturating_sub(1)).min(a + CHUNK - 1), true),
+        None if total > CHUNK => (0, CHUNK - 1, true),
+        None => (0, total.saturating_sub(1), false),
+    };
+    let mut buf = vec![0u8; if total == 0 { 0 } else { (end - start + 1) as usize }];
+    if f.seek(SeekFrom::Start(start)).and_then(|_| f.read_exact(&mut buf)).is_err() {
+        return fail(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let mut res = Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, buf.len().to_string());
+    res = if partial {
+        res.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+    } else {
+        res.status(StatusCode::OK)
+    };
+    res.body(buf).unwrap()
+}
+
 fn main() {
     // 예기치 않게 죽으면 원인을 진단 로그에 남긴다.
     #[cfg(windows)]
@@ -374,6 +438,9 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             show_main(app, file_arg(argv));
         }))
+        .register_asynchronous_uri_scheme_protocol("media", |_ctx, request, responder| {
+            std::thread::spawn(move || responder.respond(media_response(&request)));
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(

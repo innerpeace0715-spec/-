@@ -15,8 +15,8 @@ const HL_ALPHA = 0.4;
 const COLOR_NAME = { "#1b1b1b": "검정", "#e5484d": "빨강", "#f76b15": "주황", "#ffd60a": "노랑", "#30a46c": "초록", "#0090ff": "파랑", "#8e4ec6": "보라" };
 const COLORS = ["#1b1b1b", "#e5484d", "#f76b15", "#ffd60a", "#30a46c", "#0090ff", "#8e4ec6"];
 const IMAGE_EXT = ["png", "jpg", "jpeg", "jfif", "pjpeg", "webp", "gif", "bmp", "dib", "avif", "apng", "svg", "ico", "cur"];
-const VIDEO_EXT = ["mp4", "m4v", "webm", "mov", "mkv", "ogv"];
-const AUDIO_EXT = ["mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "weba"];
+const VIDEO_EXT = ["mp4", "m4v", "webm", "mov", "mkv", "ogv", "3gp", "ts", "m2ts", "mpg", "mpeg", "avi", "wmv"];
+const AUDIO_EXT = ["mp3", "wav", "m4a", "m4b", "aac", "ogg", "oga", "opus", "flac", "weba", "wma"];
 const MEDIA_EXT = [...VIDEO_EXT, ...AUDIO_EXT];
 const ALL_EXT = ["pdf", ...IMAGE_EXT, ...new Set([...OFFICE_EXT, ...HTML_EXT]), ...MEDIA_EXT];
 
@@ -152,7 +152,7 @@ async function openPath(path) {
     if (info?.dir) return showInfo(name, path, info);
     const cap = (TEXT_EXT.includes(ext) ? 16 : PEEK ? 400 : 1500) * MB;
     if (MEDIA_EXT.includes(ext)) {
-      openMedia(T.core.convertFileSrc(path), name, path, AUDIO_EXT.includes(ext), info);
+      openMedia(path, name, path, AUDIO_EXT.includes(ext), info);
     } else if (!ALL_EXT.includes(ext)) {
       // 확장자로 모르는 파일: 앞부분을 보고 글이면 글로, PDF·그림이면 그대로, 압축·복합 문서면 안을 열어 본다.
       const head = info?.size === 0 ? new Uint8Array() : new Uint8Array(await T.core.invoke("read_head", { path, len: 65536 }));
@@ -222,7 +222,7 @@ async function openFileObject(file) {
   const ext = extOf(file.name);
   const info = { size: file.size, modified: file.lastModified };
   try {
-    if (MEDIA_EXT.includes(ext)) return openMedia(URL.createObjectURL(file), file.name, null, AUDIO_EXT.includes(ext), info);
+    if (MEDIA_EXT.includes(ext)) return openMedia(URL.createObjectURL(file), file.name, null, AUDIO_EXT.includes(ext), info, true);
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (HTML_EXT.includes(ext)) await openHtml(bytes, ext, file.name, null, seq);
     else if (ext === "pdf" || IMAGE_EXT.includes(ext)) await openBytes(bytes, file.name, null, seq, ext);
@@ -503,16 +503,38 @@ async function htmlToPages() {
   toast("페이지로 바꿨습니다. 펜과 형광펜을 쓸 수 있고, 저장하면 PDF로 저장됩니다.", 4500);
 }
 
-function openMedia(src, name, path, audio = false, info = null) {
+/**
+ * 동영상·소리 재생. 파일 경로면 앱의 스트리밍 주소(media://)로 조금씩 읽어 큰 파일도 바로 재생하고,
+ * 안 되면 예전 방식(asset://), 그다음 파일을 통째로 읽은 사본(512MB까지) 순서로 시도한다.
+ * 그래도 안 되면 이 PC의 WebView2가 풀 수 없는 코덱(HEVC·WMV 등)이므로 정보 카드에서 기본 앱으로 열게 한다.
+ */
+function openMedia(src, name, path, audio = false, info = null, isUrl = false) {
   resetDoc("media", name, path);
   $("toast").hidden = true;
   $("media").classList.toggle("audio", audio);
   $("audioName").textContent = name.replace(/\.[^.]+$/, "");
   $("audioKind").textContent = [kindName(extOf(name)), fmtSize(info?.size)].filter(Boolean).join(" · ");
   const seq = openSeq;
-  video.onerror = () => { if (seq === openSeq && S.kind === "media" && video.error && video.getAttribute("src") === src) showInfo(name, path, info, "이 형식의 코덱은 재생할 수 없습니다."); };
-  video.src = src;
-  video.play().catch(() => {});
+  const tries = isUrl || !T ? [async () => src] : [
+    async () => T.core.convertFileSrc(path, "media"),
+    async () => T.core.convertFileSrc(path),
+    async () => {
+      if ((info?.size ?? 0) > 512 * MB) throw new Error("big");
+      const bytes = await readPath(path, 512 * MB);
+      return URL.createObjectURL(new Blob([bytes], { type: { mp3: "audio/mpeg", m4a: "audio/mp4", mp4: "video/mp4", webm: "video/webm" }[extOf(name)] ?? "" }));
+    },
+  ];
+  let n = 0, cur = "";
+  const next = async () => {
+    if (seq !== openSeq || S.kind !== "media") return;
+    if (n >= tries.length) return showInfo(name, path, info, "이 PC에서는 이 형식(코덱)을 재생할 수 없습니다. 기본 앱으로 열어 보세요.");
+    try { cur = await tries[n++](); } catch { return next(); }
+    if (seq !== openSeq) return;
+    video.src = cur;
+    video.play().catch(() => {});
+  };
+  video.onerror = () => { if (seq === openSeq && S.kind === "media" && video.error && video.getAttribute("src") === cur) next(); };
+  next();
 }
 
 // ───────────────────────── 화면 구성과 그리기 ─────────────────────────
@@ -1412,6 +1434,12 @@ function onKey(e) {
     if (k === " " || k === "escape") { e.preventDefault(); T?.core.invoke("peek_hide"); }
     else if (k === "enter") { e.preventDefault(); editInMain(); }
     return;
+  }
+  // 재생 중: Space·K 재생/일시 정지, ←/→ 5초 이동, M 음소거
+  if (S.kind === "media" && !e.ctrlKey && document.activeElement !== video) {
+    if (k === " " || k === "k") { e.preventDefault(); return video.paused ? video.play().catch(() => {}) : video.pause(); }
+    if (k === "arrowleft" || k === "arrowright") { e.preventDefault(); video.currentTime = Math.max(0, video.currentTime + (k === "arrowleft" ? -5 : 5)); return; }
+    if (k === "m") { video.muted = !video.muted; return; }
   }
   if (!S.pages.length && S.kind !== "html") return;
   const tool = Object.keys(S.keys).find((t) => S.keys[t] === k);
