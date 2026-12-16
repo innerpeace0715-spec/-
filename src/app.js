@@ -2133,7 +2133,9 @@ async function save() {
     const name = `${S.name.replace(/\.[^.]+$/, "")} (편집됨).${out.ext}`;
     const done = out.raster ? " 암호로 보호된 PDF는 이미지로 저장되어 텍스트 검색이 지원되지 않습니다." : "";
     if (T) {
-      const dir = S.path ? S.path.replace(/[^\\/]+$/, "") : "";
+      // 바탕 화면의 "미리보기" 폴더를 먼저 보여 준다. 만들 수 없으면 원본 파일이 있는 폴더.
+      const own = await T.core.invoke("save_dir").catch(() => "");
+      const dir = own ? own.replace(/[\\/]?$/, "\\") : S.path ? S.path.replace(/[^\\/]+$/, "") : "";
       const path = await T.dialog.save({ defaultPath: dir + name, filters: [{ name: out.ext.toUpperCase(), extensions: [out.ext] }] });
       if (!path) { $("toast").hidden = true; return; }
       await T.core.invoke("write_file", out.bytes, { headers: { "x-path": encodeURIComponent(path) } });

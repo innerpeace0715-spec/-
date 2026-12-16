@@ -133,6 +133,36 @@ fn class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
+/// 창을 만든 프로그램의 파일 이름(예: "SnippingTool.exe"). 알 수 없으면 빈 문자열.
+fn exe_name(hwnd: HWND) -> String {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(h);
+        if !ok {
+            return String::new();
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        full.rsplit(['\\', '/']).next().unwrap_or("").to_string()
+    }
+}
+
+/// 화면 캡처 도구가 앞에 나온 것인가(이때는 미리보기를 닫지 않는다: 미리보기를 찍으려는 것일 수 있다).
+fn is_capture_tool(hwnd: HWND) -> bool {
+    const TOOLS: [&str; 11] = [
+        "snippingtool.exe", "screenclippinghost.exe", "screensketch.exe", "sharex.exe", "lightshot.exe", "greenshot.exe",
+        "picpick.exe", "gamebar.exe", "gamebarftserver.exe", "snagiteditor.exe", "snagit32.exe",
+    ];
+    let exe = exe_name(hwnd).to_ascii_lowercase();
+    TOOLS.contains(&exe.as_str())
+}
+
 fn is_explorer(hwnd: HWND) -> bool {
     let c = class_name(hwnd);
     c == "CabinetWClass" || c == "ExploreWClass"
@@ -422,6 +452,10 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                     continue; // 미리보기 창을 직접 쓰는 중
                 }
                 if !is_explorer(fg) {
+                    if is_capture_tool(fg) {
+                        continue; // 화면 캡처 중에는 그대로 둔다
+                    }
+                    log(&format!("다른 프로그램으로 넘어가 미리보기를 닫습니다: {} ({})", exe_name(fg), class_name(fg)));
                     hide(&app); // 다른 프로그램으로 넘어가면 닫는다
                     shown = None;
                     continue;

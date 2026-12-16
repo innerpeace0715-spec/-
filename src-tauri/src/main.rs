@@ -100,6 +100,14 @@ fn initial_file() -> Option<String> {
 
 /// 화면 쪽에서 저장 여부를 확인한 뒤 부르는 진짜 끝내기.
 /// 고른 부분의 그림을 Google 렌즈로 바로 보낸다: 그림을 담은 임시 웹 페이지가 기본 브라우저에서 스스로 업로드한다.
+/// 편집한 문서를 저장할 기본 폴더: 바탕 화면의 "미리보기" 폴더(없으면 만든다).
+#[tauri::command]
+fn save_dir(app: AppHandle) -> Result<String, String> {
+    let dir = app.path().desktop_dir().map_err(|e| e.to_string())?.join("미리보기");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
 /// 재생 실패 등 화면 쪽 진단을 로그 파일에 남긴다.
 #[tauri::command]
 fn media_log(msg: String) {
@@ -477,7 +485,7 @@ fn main() {
         ))
         .invoke_handler(tauri::generate_handler![
             read_file, read_head, file_info, write_file, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
-            peek_path, peek_hide, open_in_main, media_probe, media_convert, media_log
+            peek_path, peek_hide, open_in_main, media_probe, media_convert, media_log, save_dir
         ])
         .setup(|app| {
             let handle = app.handle().clone();
