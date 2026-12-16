@@ -29,7 +29,6 @@ const S = {
   undo: [], redo: [], dirty: false,
   cfg: { pen: { color: "#1b1b1b", width: 3 }, hl: { color: "#ffd60a", width: 14 }, text: { color: "#1b1b1b", width: 6 }, eraser: { mode: localStorage.getItem("eraser") === "pixel" ? "pixel" : "stroke", width: 10 } },
   hits: [], hitIdx: -1, findToken: 0, docToken: 0,
-  keys: { hand: "v", pen: "p", hl: "h", eraser: "e", text: "t", sign: "g", region: "q" },
 };
 const TOOL_LABEL = { hand: "선택", pen: "펜", hl: "형광펜", eraser: "지우개", text: "텍스트", sign: "서명", region: "서클 투 서치" };
 /* 모든 단축키. id: [묶음, 이름, 기본값]. 값은 "C-KeyS"처럼 조합 키(C=Ctrl, A=Alt, S=Shift) + 키 코드.
@@ -84,8 +83,8 @@ const ctxOf = (id) => GROUP_CTX[SHORTCUTS[id][0]];
 function ctxClash(a, b) {
   if (a === "global" || b === "global" || a === "fixed" || b === "fixed") return false;
   if (a === b || a === "app" || b === "app" || a === "keys" || b === "keys") return true;
-  const doc = ["doc", "find", "region"];
-  return doc.includes(a) && doc.includes(b);
+  // 찾기 칸과 결과 창은 같은 키를 써도 된다: 둘 다 열려 있으면 결과 창이 먼저다.
+  return (a === "doc" && (b === "find" || b === "region")) || (b === "doc" && (a === "find" || a === "region"));
 }
 S.akeys = {};
 function loadKeys() {
@@ -96,9 +95,10 @@ function loadKeys() {
     const old = JSON.parse(localStorage.getItem("keys") ?? "null");
     if (old) for (const [t, k] of Object.entries(old)) if (SHORTCUTS[t] && typeof k === "string" && /^[a-z0-9]$/.test(k) && !a[t]) a[t] = /\d/.test(k) ? "Digit" + k : "Key" + k.toUpperCase();
   } catch {}
-  for (const k of Object.keys(S.akeys)) if (typeof a[k] === "string" && /^([CAS]+-)?[A-Za-z0-9]+$/.test(a[k])) S.akeys[k] = a[k];
+  for (const k of Object.keys(S.akeys)) if (typeof a[k] === "string" && /^(([CAS]+-)?[A-Za-z0-9]+)?$/.test(a[k])) S.akeys[k] = a[k];
+  return fixClashes();
 }
-loadKeys();
+const KEYS_GONE = loadKeys();
 const saveKeys = () => { localStorage.setItem("akeys", JSON.stringify(S.akeys)); localStorage.removeItem("keys"); };
 /** 지금 쓰이는 상황들(앞쪽이 우선) */
 function activeCtx() {
@@ -112,7 +112,22 @@ function activeCtx() {
   if (!S.kind) c.push("start");
   return c;
 }
-const idFor = (combo, ctxs) => Object.keys(S.akeys).find((id) => S.akeys[id] === combo && ctxs.includes(ctxOf(id)));
+function idFor(combo, ctxs) {
+  if (!combo) return undefined;
+  for (const c of ctxs) { const id = Object.keys(S.akeys).find((k) => S.akeys[k] === combo && ctxOf(k) === c); if (id) return id; }
+}
+/** 예전 설정과 새 기본 키가 부딪히면: 사용자가 바꾼 쪽을 남기고 다른 쪽은 비운다(설정에서 다시 지정). */
+function fixClashes() {
+  const ids = Object.keys(S.akeys), gone = [];
+  for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+    const a = ids[i], b = ids[j];
+    if (!S.akeys[a] || S.akeys[a] !== S.akeys[b] || !ctxClash(ctxOf(a), ctxOf(b))) continue;
+    const aMine = S.akeys[a] !== SHORTCUTS[a][2], bMine = S.akeys[b] !== SHORTCUTS[b][2];
+    const drop = !aMine && bMine ? a : b;
+    S.akeys[drop] = ""; gone.push(SHORTCUTS[drop][1]);
+  }
+  return gone;
+}
 window.addEventListener("storage", () => { loadKeys(); applyKeys(); });   // 다른 창(빠른 미리보기)에도 바로 반영
 /** 도구별 굵기 단계(굿노트처럼 세 가지 중에서 고른다) */
 const SIZES = { pen: [1.5, 3, 6], hl: [9, 14, 22], text: [3, 6, 12], eraser: [4, 10, 18] };
@@ -305,6 +320,7 @@ async function openFileObject(file) {
 /** 열려 있던 문서를 치우고 새 문서의 공통 상태를 잡는다. */
 function resetDoc(kind, name, path) {
   closeEditor(false); closeRegion();
+  if (S.tool !== "hand") setTool("hand");   // 새 파일은 선택 도구로 시작
   if ($("dlg").open) $("dlg").dispatchEvent(new Event("cancel"));
   S.doc?.destroy();
   pageIO?.disconnect(); thumbIO?.disconnect();
@@ -630,6 +646,7 @@ function syncPlayer() {
   $("pDur").textContent = isFinite(d) ? (P.remain ? "-" + fmtTime(d - t) : fmtTime(d)) : "--:--";
   if (!P.drag) $("pSeek").value = isFinite(d) && d > 0 ? Math.round((t / d) * 1000) : 0;
   $("pSeek").style.setProperty("--p", (($("pSeek").value / 10) || 0) + "%");
+  $("pSeek").setAttribute("aria-valuetext", `${fmtTime(t)} / ${isFinite(d) ? fmtTime(d) : "알 수 없음"}`);
   let buf = 0;
   for (let i = 0; i < video.buffered.length; i++) if (video.buffered.start(i) <= t + 0.5) buf = Math.max(buf, video.buffered.end(i));
   $("pSeek").style.setProperty("--b", isFinite(d) && d > 0 ? (buf / d) * 100 + "%" : "0%");
@@ -652,9 +669,11 @@ function showRates() {
   box.replaceChildren(el("small", { textContent: "재생 속도" }), ...RATES.slice().reverse().map((r) => el("button", { className: r === P.rate ? "on" : "", textContent: r === 1 ? "기본(1×)" : rateName(r), onclick: (e) => { e.stopPropagation(); setRate(r); box.hidden = true; } })));
   box.hidden = false;
 }
+const seekEnd = () => (isFinite(video.duration) ? video.duration : video.seekable.length ? video.seekable.end(video.seekable.length - 1) : NaN);
 const seekBy = (d) => {
-  if (!isFinite(video.duration)) return;
-  video.currentTime = clamp(video.currentTime + d, 0, video.duration);
+  const end = seekEnd();
+  if (!isFinite(end)) return;
+  video.currentTime = clamp(video.currentTime + d, 0, end);
   osd(d > 0 ? `+${d}초` : `−${-d}초`); wake();
 };
 const togglePlay = () => { if (video.paused) { video.play().catch(() => {}); osd("play"); } else { video.pause(); osd("pause"); } wake(); };
@@ -669,11 +688,11 @@ async function togglePip() {
 const MEDIA_RUN = {
   play: togglePlay, back5: () => seekBy(-5), fwd5: () => seekBy(5), back10: () => seekBy(-10), fwd10: () => seekBy(10),
   frameBack: () => { video.pause(); video.currentTime = Math.max(0, video.currentTime - 1 / 30); },
-  frameFwd: () => { video.pause(); video.currentTime = Math.min(video.duration || 0, video.currentTime + 1 / 30); },
+  frameFwd: () => { video.pause(); const end = seekEnd(); video.currentTime = isFinite(end) ? Math.min(end, video.currentTime + 1 / 30) : video.currentTime + 1 / 30; },
   toStart: () => { video.currentTime = 0; wake(); }, toEnd: () => { if (isFinite(video.duration)) video.currentTime = Math.max(0, video.duration - 0.05); wake(); },
   slower: () => stepRate(-1), faster: () => stepRate(1), rate1: () => { setRate(1); osd("1×"); },
   volUp: () => setVol(video.volume + 0.05), volDown: () => setVol(video.volume - 0.05),
-  mute: () => { video.muted = !video.muted; osd(video.muted ? "음소거" : `소리 ${Math.round(video.volume * 100)}%`); },
+  mute: () => { video.muted = !video.muted; if (!video.muted && video.volume === 0) video.volume = 0.5; osd(video.muted ? "음소거" : `소리 ${Math.round(video.volume * 100)}%`); },
   loop: () => { video.loop = !video.loop; $("pLoop").classList.toggle("on", video.loop); osd(video.loop ? "반복 켬" : "반복 끔"); },
   pip: () => { if (!$("media").classList.contains("audio")) togglePip(); },
   vfull: () => { if (!PEEK) setFull(); },
@@ -696,9 +715,14 @@ function wake() {
   video.addEventListener("pause", () => { $("media").classList.remove("idle"); clearTimeout(P.idle); });
   video.addEventListener("enterpictureinpicture", () => $("pPip").classList.add("on"));
   video.addEventListener("leavepictureinpicture", () => $("pPip").classList.remove("on"));
-  video.onclick = () => { if (!$("pRates").hidden) return ($("pRates").hidden = true); togglePlay(); };
-  video.ondblclick = () => MEDIA_RUN.vfull();
+  let clickT = 0;
+  video.onclick = () => {
+    if (!$("pRates").hidden) return ($("pRates").hidden = true);
+    clearTimeout(clickT); clickT = setTimeout(togglePlay, 230);
+  };
+  video.ondblclick = () => { clearTimeout(clickT); MEDIA_RUN.vfull(); };
   $("media").addEventListener("pointermove", wake);
+  $("pctl").addEventListener("focusin", wake);
   $("pctl").addEventListener("click", (e) => e.target.closest("button")?.blur());   // 누른 뒤 테두리가 남지 않게
   $("pPlay").onclick = togglePlay;
   $("pBack").onclick = () => seekBy(-10);
@@ -1417,7 +1441,7 @@ function applyKeys() {
     if (!b) continue;
     b.dataset.base ??= id.startsWith("t-") ? TOOL_LABEL[a] + (TOOL_TIP[a] ? ": " + TOOL_TIP[a] : "") : (b.title || b.dataset.tip || b.textContent.trim()).replace(/ \([^)]*\)/, "");
     const [name, ...rest] = b.dataset.base.split(": ");
-    b.title = `${name} (${comboName(S.akeys[a])})` + (rest.length ? ": " + rest.join(": ") : "");
+    b.title = name + (S.akeys[a] ? ` (${comboName(S.akeys[a])})` : "") + (rest.length ? ": " + rest.join(": ") : "");
     delete b.dataset.tip;
   }
 }
@@ -1472,7 +1496,7 @@ function comboOf(e) {
 }
 function splitCombo(combo) { return combo.includes("-") ? combo.split("-") : ["", combo]; }
 function comboName(combo) {
-  if (!combo) return "";
+  if (!combo) return "없음";
   const [m, code] = splitCombo(combo);
   return [m.includes("C") && "Ctrl", m.includes("A") && "Alt", m.includes("S") && "Shift", KB_LABEL[code] ?? code.replace(/^Numpad/, "숫자판 ")].filter(Boolean).join(" + ");
 }
@@ -1501,6 +1525,7 @@ async function keySettings() {
     ["복사 · 붙여넣기 · 모두 선택", "Ctrl + C · V · A"], ["새로 고침 막기", "F5"],
   ];
   const groups = KEY_GROUPS.filter(([g]) => g === "fixed" || items.some((it) => it.group === g));
+  let tipsFn = null;
   let sel = items[0], armed = 0;   // armed: 자판 그림에서 눌러 둔 조합 키
   const note = el("span", { className: "knote" });
   const nav = el("div", { className: "knav" });
@@ -1546,6 +1571,7 @@ async function keySettings() {
     })));
   };
   const paint = () => {
+    tipsFn?.();
     for (const [it, r] of rowFor) {
       r.classList.toggle("sel", it === sel);
       const k = r.querySelector("kbd"), v = nameOf(it);
@@ -1570,6 +1596,7 @@ async function keySettings() {
   const check = (it, combo) => {
     const c = ctxOf(it.id), [m, code] = splitCombo(combo);
     if (RESERVED_COMBO.includes(combo)) return `${comboName(combo)}: 시스템 단축키라 사용할 수 없습니다.`;
+    if (code === "Escape" && c !== "find" && c !== "region") return "Esc는 닫기·전체 화면 끝내기에 쓰여 찾기 칸·서클 투 서치의 닫기에만 지정할 수 있습니다.";
     if (EXTRA_COMBO[combo] && EXTRA_COMBO[combo] !== it.id) return `${comboName(combo)}: ‘${SHORTCUTS[EXTRA_COMBO[combo]][1]}’의 보조 키라 사용할 수 없습니다.`;
     if ((c === "app" || c === "keys") && !/[CA]/.test(m) && !(c === "app" && /^F\d+$/.test(code))) return HINT[c].trim().replace("누르세요", "눌러야 합니다");
     if (c === "find" && yieldsToTyping(combo, $("findInput"))) return "찾기 칸에 글자를 입력할 때 쓰이는 키입니다. Ctrl·Alt 조합, Enter, F 키를 쓰세요.";
@@ -1656,8 +1683,8 @@ async function keySettings() {
   dlg.classList.add("wide", "keys");
   T?.core.invoke("hotkeys_pause", { on: true });
   build(); paint(); say();
-  const tips = () => { one.title = `고른 항목만 기본값으로 (${comboName(S.akeys.kReset)})`; all.title = `모든 단축키를 기본값으로 (${comboName(S.akeys.kResetAll)})`; };
-  tips();
+  tipsFn = () => { one.title = `고른 항목만 기본값으로 (${comboName(S.akeys.kReset)})`; all.title = `모든 단축키를 기본값으로 (${comboName(S.akeys.kResetAll)})`; };
+  tipsFn();
   await dialog({ title: "단축키", body: [el("div", { className: "kpanes" }, nav, list), board, el("div", { className: "krowend" }, note, el("div", { className: "kbtns" }, one, all))], buttons: [{ label: "닫기", accent: true, value: true }] });
   window.removeEventListener("keydown", down, true); window.removeEventListener("keyup", up, true);
   dlg.classList.remove("wide", "keys");
@@ -1708,12 +1735,21 @@ function toolColor(d) {
   c.color = COLORS[(i < 0 ? 0 : i + d + COLORS.length) % COLORS.length]; saveCfg(); showOpts();
 }
 const gotoPage = (i) => { if (S.pages.length) scrollToPage(clamp(i, 0, S.pages.length - 1)); };
+/** 다음·이전 쪽. 확대해서 쪽이 화면보다 길면 먼저 한 화면씩 넘긴다. 쪽이 없으면 false(키를 막지 않음). */
+function pageStep(d) {
+  if (!S.pages.length) return false;
+  const p = S.pages[S.current], top = viewer.scrollTop, h = viewer.clientHeight;
+  const pt = p.el.offsetTop, pb = pt + p.el.offsetHeight;
+  if (p.el.offsetHeight > h && (d > 0 ? top + h < pb - 4 : top > pt + 4)) { viewer.scrollBy({ top: d * h * 0.9 }); return; }
+  gotoPage(S.current + d);
+}
 const clickIf = (id) => { const b = $(id); if (b && !b.hidden && !b.closest("[hidden]")) b.click(); };
 /** 상황별 단축키가 하는 일 */
 const RUN = {
   size1: () => toolSize(0), size2: () => toolSize(1), size3: () => toolSize(2), colorPrev: () => toolColor(-1), colorNext: () => toolColor(1),
   eraseMode: () => { S.cfg.eraser.mode = S.cfg.eraser.mode === "pixel" ? "stroke" : "pixel"; localStorage.setItem("eraser", S.cfg.eraser.mode); if (S.tool !== "eraser") setTool("eraser"); else showOpts(); toast(S.cfg.eraser.mode === "pixel" ? "지우개: 픽셀(문지른 부분만)" : "지우개: 획(통째로)", 1200); },
-  pagePrev: () => gotoPage(S.current - 1), pageNext: () => gotoPage(S.current + 1), pageFirst: () => gotoPage(0), pageLast: () => gotoPage(S.pages.length - 1),
+  pagePrev: () => pageStep(-1), pageNext: () => pageStep(1),
+  pageFirst: () => (S.pages.length ? gotoPage(0) : false), pageLast: () => (S.pages.length ? gotoPage(S.pages.length - 1) : false),
   findEnter: () => (S.kind === "html" ? gotoHit(1) : gotoHit(S.hitIdx + 1)), findBack: () => (S.kind === "html" ? gotoHit(-1) : gotoHit(S.hitIdx - 1)), findClose: () => toggleFind(false),
   rWeb: () => clickIf("regionWeb"), rLens: () => clickIf("regionLens"), rTr: () => clickIf("regionTr"), rCopy: () => clickIf("regionCopy"), rClose: closeRegion,
   iOpen: () => clickIf("infoOpen"), iReveal: () => clickIf("infoReveal"),
@@ -1726,11 +1762,11 @@ function onKey(e) {
   if ($("dlg").open) return;
   const ae = document.activeElement;
   const typing = /^(INPUT|TEXTAREA)$/.test(ae?.tagName) && ae.type !== "range" && !ae.readOnly;
-  if (e.isComposing) return;
   const combo = comboOf(e);
   if (!combo) return;
   // 웹 화면의 기본 단축키(새로 고침·찾기·인쇄 등)는 단축키를 바꿨더라도 항상 막는다. 새로 고침되면 편집 내용이 사라진다.
   if (BROWSER_COMBO.includes(combo)) e.preventDefault();
+  if (e.isComposing) return;   // 한글 조합 중
   const act = EXTRA_COMBO[combo] ?? idFor(combo, ["app"]);
   if (act) {
     const has = S.kind && S.kind !== "media", paged = S.pages.length > 0, edit = act === "undo" || act === "redo";
@@ -1738,26 +1774,33 @@ function onKey(e) {
     e.preventDefault();
     const findStep = (d) => { if ($("find").hidden) toggleFind(true); else RUN[d > 0 ? "findEnter" : "findBack"](); };
     const run = {
-      keys: [!PEEK, keySettings], open: [!PEEK, pickAndOpen], save: [paged && !PEEK, save], find: [has, () => toggleFind(true)], print: [has, printDoc], ocr: [paged, ocrAll],
+      keys: [!PEEK, keySettings], open: [!PEEK, pickAndOpen], save: [paged && !PEEK, save], find: [has, () => toggleFind(true)], print: [has, printDoc], ocr: [paged && !PEEK, ocrAll],
       findNext: [has, () => findStep(1)], findPrev: [has, () => findStep(-1)],
-      side: [paged, () => $("btnSide").click()], undo: [paged, undo], redo: [paged, redo],
+      side: [paged, () => $("btnSide").click()], undo: [paged && !PEEK, undo], redo: [paged && !PEEK, redo],
       zoomIn: [has, () => setZoom(S.zoom * 1.2)], zoomOut: [has, () => setZoom(S.zoom / 1.2)], fit: [has, () => setZoom(fitZoom())], actual: [has, () => setZoom(1)],
       full: [!PEEK, () => setFull()], main: [true, toMain], close: [true, closeWindow],
     }[act];
     if (run?.[0]) run[1]();
     return;
   }
+  const field = typing && (ae === $("findInput") || ae === $("regionText"));
+  if (typing && !field) return;   // 글자 상자(텍스트 도구 등)에 입력 중
+  // 초점이 단추에 있으면 Enter·Space는 그 단추를 누른다.
+  if (ae?.tagName === "BUTTON" && (combo === "Enter" || combo === "Space") && ae.closest("#info, #find, #region, #recent")) return;
+  let ctxs = activeCtx();
   if (PEEK) {
-    const k = e.key;
-    if (!e.ctrlKey && !e.altKey && (k === " " || k === "Escape")) { e.preventDefault(); return T?.core.invoke("peek_hide"); }
-    if (k === "Enter" && !e.ctrlKey && !e.altKey) { e.preventDefault(); return editInMain(); }
-    if (S.kind !== "media") return;
+    // 빠른 미리보기: 찾기 칸·결과 창이 열려 있지 않을 때 Space·Esc는 닫기, Enter는 메인 창
+    const open = ctxs.includes("find") || ctxs.includes("region");
+    if (!open && (combo === "Space" || combo === "Escape")) { e.preventDefault(); return T?.core.invoke("peek_hide"); }
+    if (!open && combo === "Enter") { e.preventDefault(); return editInMain(); }
+    ctxs = ctxs.filter((c) => c === "media" || c === "find" || c === "region");
   }
-  const id = idFor(combo, activeCtx());
+  const id = idFor(combo, ctxs);
   if (id && !(typing && yieldsToTyping(combo, ae))) {
-    e.preventDefault();
-    return (RUN[id] ?? MEDIA_RUN[id])?.();
+    if ((RUN[id] ?? MEDIA_RUN[id])?.() !== false) e.preventDefault();
+    return;
   }
+  if (combo === "Escape" && !$("pRates").hidden) return ($("pRates").hidden = true);
   if (combo === "Escape" && isFull) return setFull(false);
 }
 window.addEventListener("keydown", onKey);
@@ -2154,4 +2197,5 @@ window.addEventListener("contextmenu", (e) => { if (!/^(INPUT|TEXTAREA)$/.test(e
 
 showRecent();
 applyKeys();
+if (KEYS_GONE.length && !PEEK) setTimeout(() => toast(`새 단축키와 겹쳐 비워 둔 항목이 있습니다: ${KEYS_GONE.join(", ")}. 단축키 설정(${comboName(S.akeys.keys)})에서 다시 지정하세요.`, 7000), 600);
 setTool("hand");
