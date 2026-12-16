@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod media;
 mod office;
 mod winocr;
 #[cfg(windows)]
@@ -18,6 +19,8 @@ use tauri_plugin_autostart::ManagerExt;
 
 /// 새로 만든 뷰어 창이 뜨자마자 열 파일.
 static PENDING: Mutex<Option<String>> = Mutex::new(None);
+/// WebView2 시작 인자. Tauri 기본값에 HEVC(H.265) 하드웨어 해독을 더한다. 모든 창이 같아야 한다.
+pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-features=PlatformHEVCDecoderSupport";
 /// 빠른 미리보기 창이 보여 줄 파일.
 pub static PEEK_PATH: Mutex<Option<String>> = Mutex::new(None);
 
@@ -97,6 +100,30 @@ fn initial_file() -> Option<String> {
 
 /// 화면 쪽에서 저장 여부를 확인한 뒤 부르는 진짜 끝내기.
 /// 고른 부분의 그림을 Google 렌즈로 바로 보낸다: 그림을 담은 임시 웹 페이지가 기본 브라우저에서 스스로 업로드한다.
+/// 재생 실패 등 화면 쪽 진단을 로그 파일에 남긴다.
+#[tauri::command]
+fn media_log(msg: String) {
+    #[cfg(windows)]
+    quick::log(&format!("media: {}", msg.chars().take(500).collect::<String>()));
+    #[cfg(not(windows))]
+    let _ = msg;
+}
+
+/// 동영상·소리 파일의 코덱 이름들(mp4·mov 계열만).
+#[tauri::command(async)]
+fn media_probe(path: String) -> Vec<String> {
+    media::probe(&path)
+}
+
+/// 화면이 못 트는 파일을 Windows 변환기로 H.264·AAC로 바꾼 임시 파일 경로.
+#[tauri::command(async)]
+fn media_convert(path: String, audio: bool) -> Result<String, String> {
+    let r = media::convert(&path, audio);
+    #[cfg(windows)]
+    quick::log(&format!("media_convert {path} -> {r:?}"));
+    r
+}
+
 #[tauri::command]
 fn lens_search(png_base64: String) -> Result<(), String> {
     if png_base64.is_empty() || png_base64.len() > 30_000_000 || !png_base64.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/' || c == b'=') {
@@ -274,6 +301,7 @@ pub fn show_main(app: &AppHandle, path: Option<String>) {
             .title("미리보기")
             .inner_size(1280.0, 820.0)
             .min_inner_size(900.0, 560.0)
+            .additional_browser_args(BROWSER_ARGS)
             .build();
     });
 }
@@ -449,7 +477,7 @@ fn main() {
         ))
         .invoke_handler(tauri::generate_handler![
             read_file, read_head, file_info, write_file, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
-            peek_path, peek_hide, open_in_main
+            peek_path, peek_hide, open_in_main, media_probe, media_convert, media_log
         ])
         .setup(|app| {
             let handle = app.handle().clone();

@@ -1,6 +1,6 @@
 [package]
 name = "miribogi"
-version = "2.6.0"
+version = "2.6.1"
 edition = "2021"
 
 [build-dependencies]
@@ -20,7 +20,12 @@ windows = { version = "0.62", features = [
   "Foundation_Collections",
   "Globalization",
   "Graphics_Imaging",
+  "Media_MediaProperties",
   "Media_Ocr",
+  "Media_Transcoding",
+  "Storage",
+  "Storage_Search",
+  "Storage_FileProperties",
   "Storage_Streams",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

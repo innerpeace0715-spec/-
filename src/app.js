@@ -604,17 +604,63 @@ function openMedia(src, name, path, audio = false, info = null, isUrl = false) {
       return URL.createObjectURL(new Blob([bytes], { type: { mp3: "audio/mpeg", m4a: "audio/mp4", mp4: "video/mp4", webm: "video/webm" }[extOf(name)] ?? "" }));
     },
   ];
-  let n = 0, cur = "";
+  let n = 0, cur = "", changed = false;
+  const errs = [];
   const next = async () => {
     if (seq !== openSeq || S.kind !== "media") return;
-    if (n >= tries.length) return showInfo(name, path, info, "이 PC에서는 이 형식(코덱)을 재생할 수 없습니다. 기본 앱으로 열어 보세요.");
-    try { cur = await tries[n++](); } catch { return next(); }
+    if (n >= tries.length) {
+      if (changed || isUrl || !T) return mediaFail(name, path, info, errs, null, seq);
+      // 화면(WebView2)이 못 트는 코덱이면 Windows 변환기로 H.264·AAC로 바꿔서 튼다.
+      changed = true;
+      toast("이 PC에서 바로 재생할 수 없는 형식이라 재생할 수 있게 바꾸는 중…", 0);
+      try {
+        const out = await T.core.invoke("media_convert", { path, audio });
+        if (seq !== openSeq) return;
+        if (typeof out !== "string" || !out) throw new Error("변환 결과 없음");
+        $("toast").hidden = true;
+        tries.push(async () => T.core.convertFileSrc(out, "media"), async () => T.core.convertFileSrc(out));
+      } catch (e) { return mediaFail(name, path, info, errs, String(e), seq); }
+      return next();
+    }
+    try { cur = await tries[n++](); } catch (e) { errs.push(`#${n}:${e?.message ?? e}`); return next(); }
     if (seq !== openSeq) return;
     video.src = cur;
     video.play().catch(() => {});
   };
-  video.onerror = () => { if (seq === openSeq && S.kind === "media" && video.error && video.getAttribute("src") === cur) next(); };
+  // 소리만 나오고 화면이 없는 경우(HEVC 등 영상 코덱을 못 풀 때 오류 없이 이렇게 된다): 영상 트랙이 있으면 변환으로 넘어간다.
+  video.onloadedmetadata = async () => {
+    if (seq !== openSeq || audio || video.videoWidth || video.getAttribute("src") !== cur) return;
+    const codecs = T && path && !isUrl ? await T.core.invoke("media_probe", { path }).then((c) => (Array.isArray(c) ? c : [])).catch(() => []) : [];
+    if (seq !== openSeq || video.getAttribute("src") !== cur) return;
+    if (codecs.some((c) => VIDEO_CODEC.has(c)) && !changed) {
+      errs.push(`#${n}:영상 없음(${codecs.join(",")})`);
+      n = tries.length; video.pause(); video.removeAttribute("src"); video.load();
+      return next();
+    }
+    $("media").classList.add("audio");   // 영상 트랙이 없는 파일: 소리 화면으로
+  };
+  video.onerror = () => {
+    if (seq !== openSeq || S.kind !== "media" || !video.error || video.getAttribute("src") !== cur) return;
+    errs.push(`#${n}:${video.error.code}${video.error.message ? " " + video.error.message : ""}`);
+    next();
+  };
   next();
+}
+
+const VIDEO_CODEC = new Set(["hvc1", "hev1", "avc1", "avc3", "av01", "vp09", "mp4v", "apcn", "apch", "ap4h", "dvh1", "dvhe"]);
+const CODEC_NAME = { hvc1: "HEVC(H.265)", hev1: "HEVC(H.265)", avc1: "H.264", avc3: "H.264", av01: "AV1", vp09: "VP9", mp4v: "MPEG-4", mp4a: "AAC", "ac-3": "Dolby AC-3", "ec-3": "Dolby E-AC-3", Opus: "Opus", fLaC: "FLAC", alac: "ALAC", apcn: "ProRes", apch: "ProRes", ap4h: "ProRes" };
+/** 끝내 재생하지 못했을 때: 코덱을 알아내 이유를 알려 준다. */
+async function mediaFail(name, path, info, errs, convErr, seq) {
+  const codecs = T && path ? await T.core.invoke("media_probe", { path }).then((c) => (Array.isArray(c) ? c : [])).catch(() => []) : [];
+  if (seq !== openSeq) return;
+  T?.core.invoke("media_log", { msg: `${name} 코덱=${codecs.join(",") || "?"} 오류=${errs.join(" | ")} 변환=${convErr ?? "-"}` }).catch(() => {});
+  const named = [...new Set(codecs.map((c) => CODEC_NAME[c] ?? c))];
+  const hevc = codecs.some((c) => c === "hvc1" || c === "hev1");
+  let msg;
+  if (hevc && convErr && !/codec-not-found/.test(convErr)) msg = `HEVC(H.265)로 저장된 동영상인데 재생할 수 있게 바꾸지 못했습니다. (${convErr}) 기본 앱으로 열어 보세요.`;
+  else if (hevc) msg = "HEVC(H.265)로 저장된 동영상입니다(아이폰 촬영 영상 등). 이 PC에는 HEVC 코덱이 없어 재생할 수 없습니다. Microsoft Store의 ‘HEVC 비디오 확장’을 설치하면 재생될 수 있습니다.";
+  else msg = `이 PC에서는 이 형식${named.length ? `(${named.join(" · ")})` : "(코덱)"}을 재생할 수 없습니다. 기본 앱으로 열어 보세요.`;
+  showInfo(name, path, info, msg);
 }
 
 // ───────────────────────── 재생 막대 ─────────────────────────

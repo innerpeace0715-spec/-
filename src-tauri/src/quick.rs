@@ -550,6 +550,7 @@ fn peek_window(app: &AppHandle) -> Option<WebviewWindow> {
         .title("미리보기")
         .inner_size(900.0, 680.0)
         .min_inner_size(480.0, 360.0)
+        .additional_browser_args(crate::BROWSER_ARGS)
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(false)
