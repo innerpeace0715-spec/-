@@ -24,7 +24,13 @@ export function fixPuaHtml(html) {
   const t = document.createElement("template");
   t.innerHTML = html;
   const w = document.createTreeWalker(t.content, NodeFilter.SHOW_TEXT), hits = [];
-  while (w.nextNode()) if (/[\uE0BC-\uF8F7]/.test(w.currentNode.data)) hits.push(w.currentNode);
+  // style·script·textarea·title 안의 글은 태그를 넣으면 글자 그대로 드러나므로 자모로만 바꾼다.
+  while (w.nextNode()) {
+    const n = w.currentNode;
+    if (!/[\uE0BC-\uF8F7]/.test(n.data)) continue;
+    if (n.parentElement?.closest("style,script,textarea,title")) n.data = fixPua(n.data);
+    else hits.push(n);
+  }
   for (const n of hits) {
     const frag = document.createDocumentFragment();
     for (const part of n.data.split(/([\uE0BC-\uF8F7]+)/)) {

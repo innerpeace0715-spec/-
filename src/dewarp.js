@@ -133,7 +133,7 @@ export function analyze(cv) {
   const mid = new Float32Array(ah);
   for (let s = Math.floor(S * 0.2); s < Math.ceil(S * 0.8); s++) for (let y = 0; y < ah; y++) mid[y] += prof[s][y];
   const Lm = linePeriod(mid);
-  if (Lm && (!L || Math.abs(Lm - L) < L * 0.15)) L = Lm;
+  if (L && Lm && Math.abs(Lm - L) < L * 0.15) L = Lm;   // 띠들이 합의한 간격이 없으면 글이 아닌 것으로 본다
   if (!L || L < 5) return { A, L: 0, bend: 0, field: null };
   const K = Math.max(2, Math.floor(L * 0.45));     // 이웃 띠 사이에서 찾을 최대 어긋남(다음 줄로 건너뛰지 않게)
   const step = Math.max(3, Math.round(L / 2));      // 높이 방향 표본 간격
@@ -168,9 +168,11 @@ export function analyze(cv) {
   const extend = (s, n1, n2) => {
     for (let i = 0; i < NY; i++) kk[s][i] = clamp(2 * kk[n1][i] - kk[n2][i], -K, K);
   };
-  const solid = okRate.map((r) => r >= 0.15);
-  for (let s = 1; s < kk.length; s++) if (!solid[s] && solid[s - 1] && s >= 2 && solid[s - 2]) { extend(s, s - 1, s - 2); solid[s] = true; }
-  for (let s = kk.length - 2; s >= 0; s--) if (!solid[s] && solid[s + 1] && s + 2 < kk.length && solid[s + 2]) { extend(s, s + 1, s + 2); solid[s] = true; }
+  // 이어 가는 것은 잰 띠 바로 옆 두 칸까지만(그 너머는 여백·책상이라 지어낸 휨이 커질 뿐이다).
+  const measured = okRate.map((r) => r >= 0.15), solid = measured.slice(), run = new Int8Array(kk.length);
+  for (let s = 2; s < kk.length; s++) if (!solid[s] && solid[s - 1] && solid[s - 2] && run[s - 1] < 2) { extend(s, s - 1, s - 2); solid[s] = true; run[s] = run[s - 1] + 1; }
+  run.fill(0);
+  for (let s = kk.length - 3; s >= 0; s--) if (!solid[s] && solid[s + 1] && solid[s + 2] && run[s + 1] < 2) { extend(s, s + 1, s + 2); solid[s] = true; run[s] = run[s + 1] + 1; }
 
   // 가운데 띠를 기준(0)으로 양옆으로 쌓아 간다: D[s][i] = 기준 높이 ys[i]의 글줄이 띠 s에서 있는 높이 - ys[i]
   const c0 = Math.floor(S / 2);
@@ -190,10 +192,13 @@ export function analyze(cv) {
       for (let i = 0; i < NY; i++) D[s][i] = (r[Math.max(0, i - 1)] + 2 * r[i] + r[Math.min(NY - 1, i + 1)]) / 4;
     }
   }
+  // 펼지 말지는 실제로 잰 띠들만 보고 정한다(이어 붙인 가장자리 값으로 평평한 쪽을 휜 것으로 보지 않게).
+  const real = Array.from({ length: S }, (_, s) => (s > 0 && measured[s - 1]) || (s < S - 1 && measured[s]));
   let bend = 0;
   for (let i = 0; i < NY; i++) {
     let a = Infinity, b = -Infinity;
-    for (let s = 0; s < S; s++) { a = Math.min(a, D[s][i]); b = Math.max(b, D[s][i]); }
+    for (let s = 0; s < S; s++) if (real[s]) { a = Math.min(a, D[s][i]); b = Math.max(b, D[s][i]); }
+    if (a > b) continue;
     bend = Math.max(bend, b - a);
   }
   const res = { A, L: L / A, bend: bend / A, field: null };

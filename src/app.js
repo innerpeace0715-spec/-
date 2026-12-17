@@ -230,6 +230,7 @@ function sniff(h) {
   return looksText(h) ? "text" : null;
 }
 
+let openedFile = null;   // 지금 연 파일과 그때의 수정 시각(같은 파일을 다시 열라고 할 때 바뀌었는지 보려고)
 async function openPath(path) {
   if (!(await confirmDiscard())) { arcNext = null; return; }
   const seq = ++openSeq;
@@ -242,6 +243,7 @@ async function openPath(path) {
   try {
     info = await T.core.invoke("file_info", { path }).catch(() => null);
     fresh(seq);
+    openedFile = { path, modified: info?.modified ?? null };
     if (info?.dir) return showInfo(name, path, info);
     const cap = (TEXT_EXT.includes(ext) ? 16 : PEEK ? 400 : 1500) * MB;
     if (ARC_EXT.includes(ext) && T) {
@@ -2831,6 +2833,11 @@ if (T) {
     const takePending = async () => {
       const path = await T.core.invoke("initial_file").catch(() => null);
       if (!path) return;
+      // 이미 열어 둔 그 파일이고 그 뒤로 바뀌지 않았으면 다시 읽지 않는다(인식한 글자·확대·위치·고친 내용이 그대로 남게). 창만 앞으로.
+      if (S.kind && S.path === path && openedFile?.path === path) {
+        const now = await T.core.invoke("file_info", { path }).catch(() => null);
+        if (now && now.modified === openedFile.modified) return T.core.invoke("main_show").catch(() => {});
+      }
       document.body.classList.add("opening");
       const opened = openPath(path).catch(() => {});
       // 무엇이든 그려지면(간이 보기·정보 카드 포함) 바로 띄운다. 오래 걸려도 1.5초 뒤에는 띄운다.

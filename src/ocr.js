@@ -27,10 +27,12 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const TARGET_L = 72;   // 인식기에 넘길 그림의 줄 간격(픽셀). 글자 높이로는 대략 30~40픽셀: 이보다 크면 계산만 늘고 더 잘 읽지는 않는다.
 
 /** 인식기에 넘길 배율. 줄 간격을 알면 그것에 맞추고(큰 사진은 줄여 계산을 아낀다), 모르면 크기만 보고 정한다. */
-function scaleFor(src, L, { minSide, maxSide }) {
+function scaleFor(src, L, { minSide, maxSide, maxPixels }) {
   const big = Math.max(src.width, src.height);
   let f = L > 0 ? clamp(TARGET_L / L, 0.3, 3) : big < minSide ? Math.min(3, minSide / big) : 1;
+  // 넓이로 상한을 둔다(아주 긴 캡처 화면을 긴 변 기준으로 줄이면 글자가 너무 작아진다).
   if (big * f > maxSide) f = maxSide / big;
+  if (src.width * src.height * f * f > maxPixels) f = Math.sqrt(maxPixels / (src.width * src.height));
   const floor = Math.min(big, 1200);   // 아무리 글자가 커도 너무 작게는 줄이지 않는다
   if (big * f < floor) f = floor / big;
   return f;
@@ -68,27 +70,38 @@ const median = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) =>
 const isHangul = (c) => /[ㄱ-ㆎ가-힣]/.test(c);
 
 /** 한 글자씩 떨어져 나온 한글 낱말을 간격을 보고 다시 붙이고, 줄 단위 글을 만든다. */
-function tidy(words, ratio = 0.28) {
-  // 인식기가 가끔 위아래 두 줄에 걸친 큰 상자를 준다(선택 표시가 두 줄 높이로 커진다). 보통 글자 높이로 줄여 둔다.
-  const med = median(words.map((w) => w.h));
-  words = words.map((w) => (w.h > med * 1.7 ? { ...w, tall: true } : w));
+function groupLines(words) {
   const sorted = [...words].sort((a, b) => a.y - b.y || a.x - b.x);
   const lines = [];
   for (const w of sorted) {
-    const cy = w.y + w.h / 2, hh = w.tall ? med : w.h;   // 큰 상자가 두 줄을 한 줄로 묶지 않게 보통 높이로 본다
-    const line = lines.find((l) => Math.abs(l.cy - cy) < Math.max(l.h, hh) * 0.5);
-    if (line) { line.items.push(w); line.cy = (line.cy * (line.items.length - 1) + cy) / line.items.length; line.h = Math.max(line.h, hh); }
-    else lines.push({ cy, h: hh, items: [w] });
+    const cy = w.y + w.h / 2;
+    const line = lines.find((l) => Math.abs(l.cy - cy) < Math.max(l.h, w.h) * 0.5);
+    if (line) { line.items.push(w); line.cy = (line.cy * (line.items.length - 1) + cy) / line.items.length; line.h = Math.max(line.h, w.h); }
+    else lines.push({ cy, h: w.h, items: [w] });
   }
+  return lines;
+}
+
+function tidy(words, ratio = 0.28) {
+  // 인식기가 가끔 위아래 두 줄에 걸친 큰 상자를 준다(선택 표시가 두 줄 높이로 커진다).
+  // 보통 낱말의 줄 가운데가 상자 안에 둘 이상 들어 있으면 두 줄에 걸친 것이므로 가까운 줄의 높이로 줄인다.
+  // (제목처럼 정말 큰 글자는 그 안에 다른 줄이 없으므로 그대로 둔다.)
+  const med = median(words.map((w) => w.h));
+  const big = (w) => w.h > med * 1.7;
+  words = words.map((w, _, all) => {
+    if (!big(w)) return w;
+    // 그 상자와 가로로 겹치는(옆 단·쪽 번호가 아닌) 보통 낱말만으로 줄을 본다.
+    const near = all.filter((n) => !big(n) && n.x < w.x + w.w + med * 3 && n.x + n.w > w.x - med * 3);
+    const rows = groupLines(near).map((l) => ({ c: median(l.items.map((n) => n.y + n.h / 2)), h: median(l.items.map((n) => n.h)) }));
+    const inside = rows.filter((r) => r.c > w.y && r.c < w.y + w.h);
+    if (inside.length < 2) return w;
+    const cy = w.y + w.h / 2, r = inside.reduce((a, b) => (Math.abs(b.c - cy) < Math.abs(a.c - cy) ? b : a));
+    return { ...w, y: r.c - r.h / 2, h: r.h };
+  });
+  const lines = groupLines(words);
   lines.sort((a, b) => a.cy - b.cy);
   const out = [], text = [];
   for (const l of lines) {
-    // 큰 상자는 같은 줄의 보통 낱말 높이·가운데에 맞춘다(보통 낱말이 없으면 자기 가운데에서 보통 높이로).
-    const normal = l.items.filter((w) => !w.tall);
-    const lh = normal.length ? median(normal.map((w) => w.h)) : med;
-    const lc = normal.length ? median(normal.map((w) => w.y + w.h / 2)) : null;
-    l.h = normal.length ? Math.max(...normal.map((w) => w.h)) : med;
-    l.items = l.items.map((w) => { if (!w.tall) return w; const { tall, ...r } = w; const c = lc ?? w.y + w.h / 2; return { ...r, y: c - lh / 2, h: lh }; });
     l.items.sort((a, b) => a.x - b.x);
     const merged = [];
     for (const w of l.items) {
@@ -128,9 +141,11 @@ function toSrc(w, srcY, f, x0) {
   const ym = w.y + w.h / 2, ya = srcY(w.x, ym), yb = srcY(w.x + w.w, ym);
   const a = Math.atan2(yb - ya, w.w), c = Math.cos(a), s = Math.sin(a), len = Math.hypot(w.w, yb - ya);
   const tx = w.x + (s * w.h) / 2, ty = ya - (c * w.h) / 2;   // 기운 상자의 왼쪽 위
-  const xs = [tx, tx + len * c, tx - w.h * s, tx + len * c - w.h * s], ys = [ty, ty + len * s, ty + w.h * c, ty + len * s + w.h * c];
-  const X0 = Math.min(...xs), X1 = Math.max(...xs), Y0 = Math.min(...ys), Y1 = Math.max(...ys);
-  const out = { text: w.text, x: X0 / f + x0, y: Y0 / f, w: (X1 - X0) / f, h: (Y1 - Y0) / f };
+  const xs = [tx, tx + len * c, tx - w.h * s, tx + len * c - w.h * s];
+  const X0 = Math.min(...xs), X1 = Math.max(...xs);
+  // x/y/w/h(찾기 표시·누르기·영역 글 모으기에 쓰는 곧은 상자)는 낱말 가운데 높이에 글자 높이만큼만 둔다.
+  // 기운 상자를 다 덮게 키우면 제본 쪽에서 위아래 줄과 겹친다. 기운 모양은 q로 그린다.
+  const out = { text: w.text, x: X0 / f + x0, y: ((ya + yb) / 2 - w.h / 2) / f, w: (X1 - X0) / f, h: w.h / f };
   if (Math.abs(a) > 0.03) out.q = { x: tx / f + x0, y: ty / f, w: len / f, h: w.h / f, a };
   return out;
 }
@@ -152,10 +167,10 @@ async function plan(canvas, unbend) {
 }
 
 /** 조각마다 한 번씩만 읽는다(휘었으면 편 그림, 아니면 원래 그림). 줄 정리는 곧은 좌표에서 하고 마지막에 원래 좌표로 되돌린다. */
-async function readParts(parts, read, { minSide, maxSide, enhance, ratio, unbend }) {
+async function readParts(parts, read, { minSide, maxSide, maxPixels, enhance, ratio, unbend }) {
   const words = [], text = [];
   for (const { src, x0, an, mod } of parts) {
-    const f = scaleFor(src, an?.L ?? 0, { minSide, maxSide });
+    const f = scaleFor(src, an?.L ?? 0, { minSide, maxSide, maxPixels });
     let cv = null, srcY = null;
     if (unbend && an?.field) try { ({ cv, srcY } = mod.render(src, an, f)); } catch (e) { console.warn("책 펴기 실패:", e); }
     cv ??= fitCanvas(src, f, enhance);
@@ -175,10 +190,10 @@ export async function recognize(canvas, { unbend = true } = {}) {
   const parts = await plan(canvas, unbend);
   if (T) {
     try {
-      return { ...(await readParts(parts, windowsWords, { minSide: 1400, maxSide: 4000, ratio: 0.1, unbend })), engine: "windows" };
+      return { ...(await readParts(parts, windowsWords, { minSide: 1400, maxSide: 10000, maxPixels: 16e6, ratio: 0.1, unbend })), engine: "windows" };
     } catch (e) {
       console.warn("Windows 글자 인식을 쓸 수 없어 내장 인식기로 읽습니다:", e);
     }
   }
-  return { ...(await readParts(parts, tessWords, { minSide: 1400, maxSide: 3600, enhance: true, ratio: 0.28, unbend })), engine: "tesseract" };
+  return { ...(await readParts(parts, tessWords, { minSide: 1400, maxSide: 3600, maxPixels: 9e6, enhance: true, ratio: 0.28, unbend })), engine: "tesseract" };
 }

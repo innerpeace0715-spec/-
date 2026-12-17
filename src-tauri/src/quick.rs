@@ -479,6 +479,10 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                 log(&format!("키 받음: 마우스 움직임={moved} 커서가 목록 위={over}"));
                 let (hovered, selected) = crate::explorer::pick(uia.as_ref(), fg, moved && over, true);
                 match hovered.clone().or_else(|| selected.clone()) {
+                    Some(path) if DIRECT_MAIN && std::path::Path::new(&path).is_dir() => {
+                        log(&format!("폴더라서 열지 않고 키를 돌려줍니다: {path}"));
+                        replay_key(vk);
+                    }
                     Some(path) if DIRECT_MAIN => {
                         // 간단 보기 창 없이 바로 메인(편집) 창에서 연다.
                         log(&format!("메인 창에서 엽니다 ({}): {path}", if hovered.is_some() { "커서 아래 파일" } else { "고른 파일" }));
