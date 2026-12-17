@@ -1,5 +1,5 @@
 // 프런트엔드가 쓰는 라이브러리를 node_modules에서 src/vendor로 복사한다.
-import { cpSync, mkdirSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync, existsSync, writeFileSync, readFileSync } from "node:fs";
 import { build } from "esbuild";
 const out = "src/vendor";
 rmSync(out, { recursive: true, force: true });
@@ -32,4 +32,12 @@ await build({
   alias: { fs: "./node_modules/.stub/fs.js" }, outfile: `${out}/hwp.js`, logLevel: "error",
   define: { global: "globalThis", "process.env.NODE_ENV": '"production"' },
 });
+// hwp.js 고침: 그림·표 위치(세로·가로 어긋남)는 부호 있는 값인데 부호 없이 읽어, 음수가 약 42억이 되어
+// 문서가 끝없이 길어지는 문제(위치가 수천만 pt인 개체). 32비트 부호 있는 값으로 읽는다.
+{
+  const f = `${out}/hwp.js`, src = readFileSync(f, "utf8");
+  const bad = /(\w)\.verticalOffset=(\w)\.readUInt32\(\),\1\.horizontalOffset=\2\.readUInt32\(\)/;
+  if (!bad.test(src)) throw new Error("hwp.js 고칠 곳을 찾지 못했습니다(라이브러리 판이 바뀐 듯)");
+  writeFileSync(f, src.replace(bad, "$1.verticalOffset=$2.readUInt32()|0,$1.horizontalOffset=$2.readUInt32()|0"));
+}
 console.log("vendor 복사 완료");

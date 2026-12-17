@@ -373,7 +373,14 @@ export async function toHtml(bytes, ext) {
       const { Viewer } = await import("./vendor/hwp.js");
       new Viewer(box, bytes, { type: "array" });
       // 뷰어가 만든 머리말(쪽 번호·인쇄 단추)은 빼고 쪽만 가져온다.
-      const pages = [...box.querySelectorAll("[data-page-number]")];
+      // 쪽 상자만(쪽 안의 감시용 2px 줄은 빼고). 뷰어는 구역(섹션)마다 종이 높이로 고정된 상자 하나를 만들어,
+      // 글이 한 쪽을 넘으면 상자 밖으로 넘친다: 높이는 최소 높이로 바꿔 글만큼 늘어나게 하고, 여백을 포함한 크기로 맞춘다.
+      const pages = [...box.querySelectorAll("[data-page-number]:not(.hwpjs-observer)")].filter((p) => !p.parentElement?.closest("[data-page-number]"));
+      for (const p of pages) {
+        p.querySelectorAll(".hwpjs-observer").forEach((n) => n.remove());
+        if (p.style.height) { p.style.minHeight = p.style.height; p.style.height = "auto"; }
+        p.style.boxSizing = "border-box";
+      }
       if (box.innerText.trim()) return { html: `<div class="hwp">${pages.length ? pages.map((p) => p.outerHTML).join("") : box.innerHTML}</div>`, raw: true, note };
     } catch {} finally { box.remove(); }
     // 내장 뷰어가 못 읽는 문서(옛 판, 배포용 등): 파일에 들어 있는 미리보기 그림과 글이라도 보여 준다.
@@ -444,7 +451,7 @@ export const FRAME_CSS = `
   .font-hero { font-family: PreviewFont; font-size: 84px; line-height: 1.1; margin: 0 0 14px; }
   .font-line { font-family: PreviewFont; font-size: 22px; margin: 0 0 10px; } .font .dim { display: inline-block; width: 34px; font: 11px "Segoe UI", sans-serif; }
   .chapter { margin-bottom: 32px; }
-  .hwp [data-page-number] { position: relative; margin: 0 auto 18px !important; box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 8px 30px rgba(0,0,0,.08); border-radius: 4px; }
+  .hwp > [data-page-number] { position: relative; margin: 0 auto 18px !important; box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 8px 30px rgba(0,0,0,.08); border-radius: 4px; }
   @media (prefers-color-scheme: dark) { html { background: #1f1f23; } }
   @media print { html { background: #fff; } body { padding: 0; } body > .sheet { box-shadow: none; padding: 0; max-width: none; border-radius: 0; } }
 `;

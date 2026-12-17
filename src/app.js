@@ -394,6 +394,7 @@ function showArchive(name, path, files, skipped, act) {
     <table class="grid list"><thead><tr><th>이름</th><th>종류</th><th>크기</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></body></html>`;
   frame.onload = () => {
     const d = frame.contentDocument;
+    frameWheel();
     frame.contentWindow.addEventListener("keydown", (ev) => {
       const tr = ev.target.closest?.("tr[data-i]");
       if (tr && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); return pick(tr); }
@@ -759,6 +760,7 @@ async function openHtml(bytes, ext, name, path, seq = ++openSeq, noteOverride = 
   const body = raw ? sanitize(html) : `<div class="sheet${wide}">${sanitize(html)}</div>`;
   frame.srcdoc = `<!doctype html><html lang="ko"><meta charset="utf-8"><style>${FRAME_CSS}</style><body>${body}</body></html>`;
   frame.onload = () => {
+    frameWheel();
     frame.contentWindow.addEventListener("keydown", onKey);
     frame.contentDocument.addEventListener("click", (e) => e.target.closest?.("a") && e.preventDefault());
     frame.contentDocument.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -770,6 +772,13 @@ async function openHtml(bytes, ext, name, path, seq = ++openSeq, noteOverride = 
 async function htmlToPages() {
   const d = frame.contentDocument, de = d?.documentElement;
   if (!d?.body?.childElementCount) throw new Error("문서가 아직 준비되지 않았습니다.");
+  // 확대해 둔 상태로 재면 쪽 크기가 확대율만큼 달라진다: 100%로 재고, 실패하면 되돌린다.
+  const z0 = S.zoom || 1;
+  if (z0 !== 1) de.style.zoom = 1;
+  try { return await htmlToPagesAt(d, de); }
+  catch (e) { if (S.kind === "html" && z0 !== 1) de.style.zoom = z0; throw e; }
+}
+async function htmlToPagesAt(d, de) {
   const sx = d.defaultView.scrollX, sy = d.defaultView.scrollY;
   const rectOf = (n) => { const r = n.getBoundingClientRect(); return { x: r.left + sx, y: r.top + sy, w: r.width, h: r.height }; };
   // 글자 위치는 문서에서 바로 읽어 둔다(그림으로 바꾼 뒤에도 글자를 고르고 찾을 수 있게, 인식 없이).
@@ -784,15 +793,11 @@ async function htmlToPages() {
     }
   }
   let regs = [];
-  const hp = [...d.querySelectorAll(".hwp [data-page-number]")];
-  if (hp.length) regs = hp.map(rectOf);
-  else {
-    // 간이 보기는 한 장으로 길게 이어져 있다: A4 비율로 나누되, 문단·표 줄 사이에서 자른다.
-    const sheet = d.querySelector("body > .sheet") ?? d.body, r = rectOf(sheet);
-    const ph = Math.round(Math.min(r.w, 1100) * 1.4142);
-    const cuts = [...sheet.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, tr, figure, img, blockquote, hr, section, .slide, .chapter, pre, table, dt, dd")]
-      .map((n) => rectOf(n)).map((q) => q.y + q.h).sort((a, b) => a - b);
-    for (let y = r.y; y < r.y + r.h - 1 && regs.length < 200; ) {
+  const CUT_SEL = "p, h1, h2, h3, h4, h5, h6, li, tr, figure, img, blockquote, hr, section, .slide, .chapter, pre, table, dt, dd";
+  // 긴 상자를 쪽 높이 ph로 나누되, 문단·표 줄 사이(어떤 글자도 걸치지 않는 곳)에서 자른다.
+  const split = (r, ph, cuts, top0) => {
+    const out = [];
+    for (let y = r.y; y < r.y + r.h - 1 && out.length < 200; ) {
       let end = Math.min(y + ph, r.y + r.h);
       if (end < r.y + r.h) {
         // 줄 한가운데를 자르지 않도록, 어떤 글자도 걸치지 않는 경계 중 가장 아래를 고른다.
@@ -800,14 +805,32 @@ async function htmlToPages() {
         const c = [...cuts, ...words.map((q) => q.y + q.h)].filter((v) => v > y + ph * 0.55 && v <= y + ph).sort((a, b) => b - a).find(free);
         if (c) end = Math.ceil(c) + 2;
       }
-      regs.push({ x: r.x, y, w: r.w, h: end - y, ph, top: regs.length ? 52 : 0 });   // ph: 종이처럼 쪽 높이를 맞춘다(남는 곳은 흰색)
+      out.push({ x: r.x, y, w: r.w, h: end - y, ph, top: out.length ? top0 : 0 });   // ph: 종이처럼 쪽 높이를 맞춘다(남는 곳은 흰색)
       y = end;
     }
+    return out;
+  };
+  const hp = [...d.querySelectorAll(".hwp > [data-page-number]")];
+  if (hp.length) {
+    // 한글 쪽 상자: 종이 한 장 높이를 넘는(글이 넘친) 구역은 종이 높이로 나눈다.
+    for (const n of hp) {
+      const r = rectOf(n), ph = parseFloat(getComputedStyle(n).minHeight) || r.h;   // 종이 높이(px로 계산된 값)
+      if (r.h <= ph * 1.02) { regs.push(r); continue; }
+      const pad = parseFloat(getComputedStyle(n).paddingTop) || 0;
+      const cuts = [...n.querySelectorAll(CUT_SEL)].map((m) => rectOf(m)).map((q) => q.y + q.h).sort((a, b) => a - b);
+      regs.push(...split(r, Math.max(ph * 0.5, ph - pad), cuts, pad).map((q) => ({ ...q, ph })));   // 나눈 쪽도 종이 한 장 높이로
+    }
+  } else {
+    // 간이 보기는 한 장으로 길게 이어져 있다: A4 비율로 나눈다.
+    const sheet = d.querySelector("body > .sheet") ?? d.body, r = rectOf(sheet);
+    const ph = Math.round(Math.min(r.w, 1100) * 1.4142);
+    const cuts = [...sheet.querySelectorAll(CUT_SEL)].map((n) => rectOf(n)).map((q) => q.y + q.h).sort((a, b) => a - b);
+    regs.push(...split(r, ph, cuts, 52));
   }
   regs = regs.filter((r) => r.h >= 8 && r.w >= 8).slice(0, 120);
   const W = de.clientWidth, H = de.scrollHeight;
   const xml = new XMLSerializer().serializeToString(de).replace("</head>",
-    "<style>html,body{background:#fff!important}body>.sheet{box-shadow:none!important;border-radius:0!important}.hwp [data-page-number]{box-shadow:none!important}</style></head>");
+    "<style>html,body{background:#fff!important}body>.sheet{box-shadow:none!important;border-radius:0!important}.hwp>[data-page-number]{box-shadow:none!important}</style></head>");
   const pages = [];
   for (const [n, r] of regs.entries()) {
     toast(`편집할 수 있게 페이지로 바꾸는 중… ${n + 1} / ${regs.length}`, 0);
@@ -1398,7 +1421,15 @@ function applyLayout() {
 }
 
 function fitZoom() {
-  if (S.kind === "html") return 1;
+  if (S.kind === "html") {
+    // 한글 쪽·넓은 표처럼 너비가 정해진 문서는 창 너비에 맞춘다. 창에 맞춰 흐르는 문서는 100%.
+    const d = frame.contentDocument;
+    const fixed = d ? [...d.querySelectorAll(".hwp > [data-page-number], .sheet.wide, body > table, body > .sheet > table")] : [];
+    const widest = Math.max(0, ...fixed.map((n) => Math.max(n.scrollWidth, n.getBoundingClientRect().width / (S.zoom || 1))));
+    if (!widest) return 1;
+    const avail = frame.clientWidth - 40;
+    return d.querySelector(".hwp") ? clamp(avail / widest, 0.25, 3) : Math.min(1, avail / widest);
+  }
   const maxW = Math.max(...S.pages.map((p) => p.w));
   const pad = parseFloat(getComputedStyle(viewer).paddingLeft) || 0;
   return (viewer.clientWidth - pad - 48 - 16) / (maxW * BASE);
@@ -1407,8 +1438,15 @@ function fitZoom() {
 function setZoom(z, anchor) {
   z = clamp(z, 0.1, 8);
   if (S.kind === "html") {
+    const old = S.zoom || 1, w = frame.contentWindow, d = frame.contentDocument;
     S.zoom = z;
-    if (frame.contentDocument) frame.contentDocument.documentElement.style.zoom = z;
+    if (d) {
+      // 보던 곳을 그대로 둔다: 기준점(마우스 자리, 없으면 화면 맨 위 가운데)의 문서 위치가 확대 뒤에도 같은 자리에 오게.
+      const ax = anchor?.fx ?? w.innerWidth / 2, ay = anchor?.fy ?? 0;
+      const cx = (w.scrollX + ax) / old, cy = (w.scrollY + ay) / old;
+      d.documentElement.style.zoom = z;
+      w.scrollTo(cx * z - ax, cy * z - ay);
+    }
     $("btnZoom").textContent = Math.round(z * 100) + "%";
     return;
   }
@@ -2214,6 +2252,14 @@ async function keySettings() {
   T?.core.invoke("hotkeys_pause", { on: false });
 }
 
+/** 문서 칸(iframe) 안에서도 Ctrl+휠로 확대·축소한다(휠은 칸 안으로 가서 바깥에서는 못 받는다). */
+function frameWheel() {
+  frame.contentWindow?.addEventListener("wheel", (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    setZoom(S.zoom * Math.exp(-clamp(e.deltaY, -200, 200) * 0.0015), { fx: e.clientX, fy: e.clientY });
+  }, { passive: false });
+}
 viewer.addEventListener("wheel", (e) => {
   if (!e.ctrlKey) return;
   e.preventDefault();
@@ -2581,7 +2627,15 @@ async function runFind() {
 function gotoHit(i) {
   if (S.kind === "html") {
     const q = $("findInput").value.trim();
-    if (q && !frame.contentWindow.find(q, false, i < 0, true)) $("findCount").textContent = "결과 없음"; else $("findCount").textContent = "";
+    if (!q || !frame.contentWindow.find(q, false, i < 0, true)) { $("findCount").textContent = q ? "결과 없음" : ""; S.hf = null; return; }
+    // 몇 번째인지: 문서 글자에서 모두 세고, 앞뒤로 갈 때마다 하나씩 옮긴다.
+    const body = (frame.contentDocument.body.innerText || "").toLowerCase(), ql = q.toLowerCase();
+    let total = 0;
+    for (let at = body.indexOf(ql); at >= 0; at = body.indexOf(ql, at + ql.length)) total++;
+    total = Math.max(total, 1);
+    if (!S.hf || S.hf.q !== q) S.hf = { q, n: i < 0 ? total : 1 };
+    else S.hf.n = i < 0 ? ((S.hf.n - 2 + total) % total) + 1 : (S.hf.n % total) + 1;
+    $("findCount").textContent = `${S.hf.n} / ${total}`;
     return;
   }
   if (!S.hits.length) return;
