@@ -301,6 +301,14 @@ function fontSample(bytes, ext) {
 
 /** @returns {Promise<{html: string, note?: string, raw?: boolean, wide?: boolean}>} */
 export async function toHtml(bytes, ext) {
+  const r = await convert(bytes, ext);
+  // 한컴 문서의 옛한글은 한컴 전용 글자(사용자 정의 영역)로 저장돼 다른 글꼴에서는 네모로 보인다: 첫가끝 자모로 바꾼다.
+  // (다른 문서의 사용자 정의 영역 글자는 기호 글꼴 등 다른 뜻일 수 있어 건드리지 않는다.)
+  if (HANCOM_EXT.includes(ext.toLowerCase()) && /[\uE0BC-\uF8F7]/.test(r.html)) r.html = (await import("./hypua.js")).fixPuaHtml(r.html);
+  return r;
+}
+
+async function convert(bytes, ext) {
   ext = ext.toLowerCase();
   // ── Word
   if (["docx", "docm", "dotx", "dotm"].includes(ext)) {
@@ -451,6 +459,7 @@ export const FRAME_CSS = `
   .font-hero { font-family: PreviewFont; font-size: 84px; line-height: 1.1; margin: 0 0 14px; }
   .font-line { font-family: PreviewFont; font-size: 22px; margin: 0 0 10px; } .font .dim { display: inline-block; width: 34px; font: 11px "Segoe UI", sans-serif; }
   .chapter { margin-bottom: 32px; }
+  .ohg { font-family: "함초롬바탕", "HCR Batang", "함초롬돋움", "HCR Dotum", "Malgun Gothic", "맑은 고딕", "Noto Serif KR", "Noto Sans KR", sans-serif; }
   .hwp > [data-page-number] { position: relative; margin: 0 auto 18px !important; box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 8px 30px rgba(0,0,0,.08); border-radius: 4px; }
   @media (prefers-color-scheme: dark) { html { background: #1f1f23; } }
   @media print { html { background: #fff; } body { padding: 0; } body > .sheet { box-shadow: none; padding: 0; max-width: none; border-radius: 0; } }

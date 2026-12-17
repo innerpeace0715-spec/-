@@ -64,21 +64,31 @@ function fitCanvas(src, f, enhance = false) {
   return cv;
 }
 
+const median = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
 const isHangul = (c) => /[ㄱ-ㆎ가-힣]/.test(c);
 
 /** 한 글자씩 떨어져 나온 한글 낱말을 간격을 보고 다시 붙이고, 줄 단위 글을 만든다. */
 function tidy(words, ratio = 0.28) {
+  // 인식기가 가끔 위아래 두 줄에 걸친 큰 상자를 준다(선택 표시가 두 줄 높이로 커진다). 보통 글자 높이로 줄여 둔다.
+  const med = median(words.map((w) => w.h));
+  words = words.map((w) => (w.h > med * 1.7 ? { ...w, tall: true } : w));
   const sorted = [...words].sort((a, b) => a.y - b.y || a.x - b.x);
   const lines = [];
   for (const w of sorted) {
-    const cy = w.y + w.h / 2;
-    const line = lines.find((l) => Math.abs(l.cy - cy) < Math.max(l.h, w.h) * 0.5);
-    if (line) { line.items.push(w); line.cy = (line.cy * (line.items.length - 1) + cy) / line.items.length; line.h = Math.max(line.h, w.h); }
-    else lines.push({ cy, h: w.h, items: [w] });
+    const cy = w.y + w.h / 2, hh = w.tall ? med : w.h;   // 큰 상자가 두 줄을 한 줄로 묶지 않게 보통 높이로 본다
+    const line = lines.find((l) => Math.abs(l.cy - cy) < Math.max(l.h, hh) * 0.5);
+    if (line) { line.items.push(w); line.cy = (line.cy * (line.items.length - 1) + cy) / line.items.length; line.h = Math.max(line.h, hh); }
+    else lines.push({ cy, h: hh, items: [w] });
   }
   lines.sort((a, b) => a.cy - b.cy);
   const out = [], text = [];
   for (const l of lines) {
+    // 큰 상자는 같은 줄의 보통 낱말 높이·가운데에 맞춘다(보통 낱말이 없으면 자기 가운데에서 보통 높이로).
+    const normal = l.items.filter((w) => !w.tall);
+    const lh = normal.length ? median(normal.map((w) => w.h)) : med;
+    const lc = normal.length ? median(normal.map((w) => w.y + w.h / 2)) : null;
+    l.h = normal.length ? Math.max(...normal.map((w) => w.h)) : med;
+    l.items = l.items.map((w) => { if (!w.tall) return w; const { tall, ...r } = w; const c = lc ?? w.y + w.h / 2; return { ...r, y: c - lh / 2, h: lh }; });
     l.items.sort((a, b) => a.x - b.x);
     const merged = [];
     for (const w of l.items) {
