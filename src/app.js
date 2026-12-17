@@ -52,7 +52,7 @@ const KEY_GROUPS = [
 ];
 const GROUP_CTX = Object.fromEntries(KEY_GROUPS.map(([g, , c]) => [g, c]));
 const SHORTCUTS = {
-  open: ["file", "열기", "C-KeyO"], save: ["file", "저장", "C-KeyS"], print: ["file", "인쇄", "C-KeyP"],
+  open: ["file", "열기", "C-KeyO"], save: ["file", "저장", "C-KeyS"], download: ["file", "내려받기(다른 곳에 사본 저장)", "CS-KeyS"], print: ["file", "인쇄", "C-KeyP"],
   main: ["file", "메인으로 전환", "C-KeyM"], close: ["file", "창 닫기", "C-KeyW"], keys: ["file", "단축키 설정 열기", "C-Comma"],
   zoomIn: ["view", "확대", "C-Equal"], zoomOut: ["view", "축소", "C-Minus"], fit: ["view", "너비 맞춤", "C-Digit0"], actual: ["view", "실제 크기", "C-Digit1"],
   full: ["view", "전체 화면", "F11"], side: ["view", "사이드바", "C-KeyB"],
@@ -321,17 +321,20 @@ async function openArchive(path, name, seq) {
   const rows = files.slice(0, 5000).map((f, i) => {
     const k = kindName(extOf(f.name)) || "파일", cut = f.name.lastIndexOf("/");
     const dir = cut > 0 ? `<span class="dir">${e(f.name.slice(0, cut + 1))}</span>` : "";
-    return `<tr data-i="${i}" tabindex="0"><td>${dir}${e(f.name.slice(cut + 1))}</td><td class="kind">${e(k)}</td><td class="num">${fmtSize(f.size)}</td></tr>`;
+    return `<tr data-i="${i}" tabindex="0"><td>${dir}${e(f.name.slice(cut + 1))}</td><td class="kind">${e(k)}</td><td class="num">${fmtSize(f.size)}</td><td class="dl"><button data-dl="${i}" title="이 파일 내려받기">${DL_ICON}</button></td></tr>`;
   }).join("");
   resetDoc("html", name, path);
+  S.arcList = files;
   frame.srcdoc = `<!doctype html><html lang="ko"><meta charset="utf-8"><style>${FRAME_CSS}
     .arc{display:flex;align-items:center;gap:12px;margin:0 0 14px} .arc b{font-size:17px} .arc .sub{color:#6e6e73;font-size:13px;flex:1}
     .arc button{font:inherit;font-size:13px;height:32px;padding:0 16px;border-radius:16px;border:0;background:#0a84ff;color:#fff;cursor:pointer}
     tr[data-i]{cursor:pointer} tr[data-i]:hover td,tr[data-i]:focus td{background:#e8f1ff!important} tr[data-i]:focus{outline:none}
-    .dir{color:#8e8e93} td.kind{color:#6e6e73;white-space:nowrap;font-size:12px}</style><body><div class="sheet wide">
+    .dir{color:#8e8e93} td.kind{color:#6e6e73;white-space:nowrap;font-size:12px}
+    .sheet.arcs{max-width:1000px;padding:28px 32px} table.list{table-layout:auto} td.dl{width:40px;padding:2px 6px} td.dl button{width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:#0a84ff;cursor:pointer;display:grid;place-items:center}
+    td.dl button:hover{background:#dbe9ff} td.dl svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}</style><body><div class="sheet arcs">
     <div class="arc"><b>${e(name)}</b><span class="sub">파일 ${files.length}개 · ${fmtSize(total)}${l.skipped ? ` · 풀지 못한 항목 ${l.skipped}개(암호·손상)` : ""} · 눌러서 열기</span>
     <button data-act="unpack" title="이 압축 파일이 있는 폴더에 같은 이름의 폴더를 만들어 풉니다">폴더에 압축 풀기</button></div>
-    <table class="grid list"><thead><tr><th>이름</th><th>종류</th><th>크기</th></tr></thead><tbody>${rows}</tbody></table></div></body></html>`;
+    <table class="grid list"><thead><tr><th>이름</th><th>종류</th><th>크기</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></body></html>`;
   frame.onload = () => {
     const d = frame.contentDocument;
     frame.contentWindow.addEventListener("keydown", (ev) => {
@@ -343,6 +346,8 @@ async function openArchive(path, name, seq) {
     d.addEventListener("contextmenu", (ev) => ev.preventDefault());
     d.addEventListener("click", (ev) => {
       if (ev.target.closest?.("[data-act=unpack]")) return unpackArchive(path);
+      const dl = ev.target.closest?.("[data-dl]");
+      if (dl) return downloadFile(files[+dl.dataset.dl]?.path);
       const tr = ev.target.closest?.("tr[data-i]");
       if (tr) pick(tr);
     });
@@ -361,6 +366,48 @@ async function unpackArchive(path) {
 $("backArc").onclick = () => { if (arcFrom) openPath(arcFrom); };
 // 마우스 뒤로 단추로도 목록으로
 addEventListener("mouseup", (e) => { if (e.button === 3 && arcFrom && !$("backArc").hidden) { e.preventDefault(); openPath(arcFrom); } });
+
+// ───────── 내려받기 ─────────
+const DL_ICON = '<svg viewBox="0 0 20 20"><path d="M10 3v10M5.5 8.8L10 13.3l4.5-4.5"/><path d="M3.5 13.5v1.5a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-1.5"/></svg>';
+/** 파일 사본을 고른 곳(기본: 바탕 화면\미리보기)에 저장한다. */
+async function downloadFile(from, name = from ? baseName(from) : "") {
+  $("downMenu").hidden = true;
+  if (!from || !T) return;
+  try {
+    const own = await T.core.invoke("save_dir").catch(() => "");
+    const ext = extOf(name);
+    const to = await T.dialog.save({ defaultPath: (own ? own.replace(/[\\/]?$/, "\\") : "") + name, filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : [] });
+    if (!to) return;
+    toast("내려받는 중…", 0);
+    await T.core.invoke("copy_file", { from, to });
+    toast(`‘${baseName(to)}’에 내려받았습니다.`, 3200);
+  } catch (e) { toast(`내려받을 수 없습니다. (${e?.message ?? e})`, 5000); }
+}
+/** 내려받기 메뉴: 지금 보는 것에 맞는 항목만 보여 준다. */
+function showDown() {
+  const m = $("downMenu");
+  closePopups("down");
+  const items = [];
+  const stem = (S.name ?? "파일").replace(/\.[^.]+$/, "");
+  if (S.path && !/miribogi-screen\.bmp$/i.test(S.path)) items.push([arcFrom ? "이 파일 내려받기" : "원본 파일 내려받기", arcFrom ? `압축 파일(${baseName(arcFrom)}) 안에서 꺼내 저장` : "같은 파일의 사본을 다른 곳에 저장", () => downloadFile(S.path, S.name)]);
+  if (S.kind === "media" && S.convFile) items.push(["재생용 MP4로 내려받기", "어디서나 재생되는 H.264 형식으로 바꾼 파일", () => downloadFile(S.convFile, `${stem} (H.264).mp4`)]);
+  if (S.pages.length && !PEEK) items.push([S.dirty ? "필기 포함 PDF로 내려받기" : "PDF로 내려받기", "펜·형광펜·서명을 넣은 PDF로 저장", () => { m.hidden = true; save(); }]);
+  if (S.arcList?.length && S.path) items.push(["모두 내려받기(폴더에 압축 풀기)", "압축 파일 옆에 같은 이름의 폴더를 만들어 풀기", () => { m.hidden = true; unpackArchive(S.path); }]);
+  m.replaceChildren(...(items.length ? items.map(([t, sub, f]) => { const b = el("button", { role: "menuitem" }); b.append(t, el("small", {}, sub)); b.onclick = f; return b; }) : [el("div", { className: "empty" }, "내려받을 수 있는 것이 없습니다.")]));
+  const r = $("btnDown").getBoundingClientRect();
+  m.hidden = false;
+  m.style.top = r.bottom + 8 + "px";
+  m.style.left = Math.max(8, Math.min(innerWidth - m.offsetWidth - 8, r.left + r.width / 2 - m.offsetWidth / 2)) + "px";
+  m.querySelector("button")?.focus();
+}
+addEventListener("pointerdown", (e) => { if (!$("downMenu").hidden && !e.target.closest("#downMenu, #btnDown")) $("downMenu").hidden = true; }, true);
+// 문서 칸(iframe) 안을 누르면 이 창은 초점을 잃는다: 그때도 닫는다.
+addEventListener("blur", () => { $("downMenu").hidden = true; });
+$("downMenu").addEventListener("keydown", (e) => {
+  const bs = [...$("downMenu").querySelectorAll("button")], i = bs.indexOf(document.activeElement);
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); $("downMenu").hidden = true; $("btnDown").focus(); }
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); bs[(i + (e.key === "ArrowDown" ? 1 : -1) + bs.length) % bs.length]?.focus(); }
+});
 
 async function openFileObject(file) {
   if (!file || !(await confirmDiscard())) return;
@@ -399,7 +446,7 @@ function resetDoc(kind, name, path) {
   S.findToken++; S.docToken++;
   if (ocrRun) { ocrRun = null; if (/^텍스트 인식/.test($("toast").textContent)) $("toast").hidden = true; }
   if (screenSide !== null) { document.body.classList.toggle("noside", screenSide); screenSide = null; }
-  Object.assign(S, { kind, doc: null, bytes: null, name, path, locked: false, pages: [], undo: [], redo: [], hits: [], hitIdx: -1, current: 0, zoom: 1, ocrAuto: false, converted: false });
+  Object.assign(S, { kind, doc: null, bytes: null, name, path, locked: false, pages: [], undo: [], redo: [], hits: [], hitIdx: -1, current: 0, zoom: 1, ocrAuto: false, converted: false, convFile: null, arcList: null });
   document.body.dataset.kind = kind ?? "";
   document.body.classList.toggle("empty", !kind);
   $("info").hidden = true; document.body.classList.remove("info");
@@ -764,6 +811,7 @@ async function playConverted(path, audio, seq, errs, fail, setSrc) {
   conv = me;
   const mine = () => live() && conv === me;
   const playFile = (file, at = 0, paused = false) => {
+    S.convFile = file;
     me.onError = () => fail(`변환본 재생 오류 ${video.error?.code ?? ""} ${video.error?.message ?? ""}`);
     const u = T.core.convertFileSrc(file, "media");
     setSrc(u); video.src = u;
@@ -845,6 +893,7 @@ async function playConverted(path, audio, seq, errs, fail, setSrc) {
     }
     if (st.state === "done" && (!streaming || have >= st.size)) {
       me.name = "";   // 다 만들어졌으니 취소할 것 없음
+      S.convFile = st.file;
       if (streaming && started && !dropped && ms?.readyState === "open") {
         const end = () => { try { ms.endOfStream(); } catch {} };
         if (sb.updating) sb.addEventListener("updateend", end, { once: true }); else end();
@@ -1654,6 +1703,7 @@ function closePopups(keep) {
   if (keep !== "region" && !$("region").hidden) closeRegion();
   if (keep !== "rates") $("pRates").hidden = true;
   if (keep !== "opts") $("opts").hidden = true;
+  if (keep !== "down") $("downMenu").hidden = true;
 }
 /* 쪽 밖의 빈 곳을 누르면 선택(커서) 도구로 돌아간다. */
 viewer.addEventListener("pointerdown", (e) => {
@@ -1671,12 +1721,13 @@ $("btnZoom").onclick = () => setZoom(fitZoom());
 $("btnSave").onclick = save;
 $("btnFind").onclick = () => toggleFind(true);
 $("btnPrint").onclick = printDoc;
+$("btnDown").onclick = () => ($("downMenu").hidden ? showDown() : ($("downMenu").hidden = true));
 $("btnEdit").onclick = editInMain;
 $("btnKeys").onclick = keySettings;
 
 /** 단추마다 맞는 단축키를 이름 풍선에 함께 보여 준다. */
 const ACTION_BTN = {
-  open: "btnOpen", save: "btnSave", find: "btnFind", print: "btnPrint", side: "btnSide", undo: "btnUndo", redo: "btnRedo", zoomIn: "btnZoomIn", zoomOut: "btnZoomOut", fit: "btnZoom", keys: "btnKeys", main: "btnEdit",
+  open: "btnOpen", save: "btnSave", find: "btnFind", print: "btnPrint", download: "btnDown", side: "btnSide", undo: "btnUndo", redo: "btnRedo", zoomIn: "btnZoomIn", zoomOut: "btnZoomOut", fit: "btnZoom", keys: "btnKeys", main: "btnEdit",
   findEnter: "findNext", findBack: "findPrev", findClose: "findClose",
   rWeb: "regionWeb", rLens: "regionLens", rTr: "regionTr", rCopy: "regionCopy", rClose: "regionClose", iOpen: "infoOpen", iReveal: "infoReveal",
   play: "pPlay", back10: "pBack", fwd10: "pFwd", mute: "pMute", loop: "pLoop", pip: "pPip", vfull: "pFull",
@@ -2030,7 +2081,7 @@ function onKey(e) {
     e.preventDefault();
     const findStep = (d) => { if ($("find").hidden) toggleFind(true); else RUN[d > 0 ? "findEnter" : "findBack"](); };
     const run = {
-      keys: [!PEEK, keySettings], open: [!PEEK, pickAndOpen], save: [paged && !PEEK, save], find: [has, () => toggleFind(true)], print: [has, printDoc], ocr: [paged && !PEEK, ocrAll],
+      keys: [!PEEK, keySettings], open: [!PEEK, pickAndOpen], save: [paged && !PEEK, save], download: [!!S.kind && !!T, () => showDown()], find: [has, () => toggleFind(true)], print: [has, printDoc], ocr: [paged && !PEEK, ocrAll],
       findNext: [has, () => findStep(1)], findPrev: [has, () => findStep(-1)],
       side: [paged, () => $("btnSide").click()], undo: [paged && !PEEK, undo], redo: [paged && !PEEK, redo],
       zoomIn: [has, () => setZoom(S.zoom * 1.2)], zoomOut: [has, () => setZoom(S.zoom / 1.2)], fit: [has, () => setZoom(fitZoom())], actual: [has, () => setZoom(1)],

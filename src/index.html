@@ -33,6 +33,7 @@
 
   <div class="group">
     <button class="tb" id="btnEdit" title="편집 (Enter): 메인 창에서 열기">편집</button>
+    <button class="ib" id="btnDown" title="내려받기 (Ctrl+Shift+S)" aria-haspopup="menu"><svg viewBox="0 0 20 20"><path d="M10 3v10M5.5 8.8L10 13.3l4.5-4.5"/><path d="M3.5 13.5v1.5a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-1.5"/></svg></button>
     <button class="ib" id="btnPrint" title="인쇄 (Ctrl+P)"><svg viewBox="0 0 20 20"><path d="M6 7V3.5h8V7"/><rect x="2.5" y="7" width="15" height="7" rx="1.5"/><path d="M6 12h8v4.5H6z"/></svg></button>
     <button class="ib" id="btnFind" title="찾기 (Ctrl+F)"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5"/><path d="M12.2 12.2L17 17"/></svg></button>
     <div class="seg" id="zoomSeg">
@@ -128,6 +129,7 @@
 </main>
 
 <button id="backArc" hidden title="압축 파일 목록으로 (마우스 뒤로 단추)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg><span></span></button>
+<div id="downMenu" role="menu" hidden></div>
 <div id="toast" hidden></div>
 <div id="tip" hidden></div>
 <div id="print"></div>

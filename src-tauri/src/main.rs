@@ -137,6 +137,22 @@ fn archive_open(path: String) -> Result<archive::Listing, String> {
     archive::open(&path)
 }
 
+/// 내려받기: 파일 사본을 사용자가 고른 곳에 만든다(같은 파일이면 아무것도 하지 않는다).
+#[tauri::command(async)]
+fn copy_file(from: String, to: String) -> Result<(), String> {
+    let (a, b) = (std::path::Path::new(&from), std::path::Path::new(&to));
+    if !a.is_file() {
+        return Err("원본 파일이 없습니다".into());
+    }
+    if a.canonicalize().ok() == b.canonicalize().ok() {
+        return Ok(());
+    }
+    if let Some(p) = b.parent() {
+        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(a, b).map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// 압축 파일 옆 폴더에 푼다.
 #[tauri::command(async)]
 fn archive_unpack(path: String) -> Result<String, String> {
@@ -506,7 +522,7 @@ fn main() {
         ))
         .invoke_handler(tauri::generate_handler![
             read_file, read_head, file_info, write_file, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
-            peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, archive_open, archive_unpack, media_log, save_dir
+            peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, archive_open, archive_unpack, copy_file, media_log, save_dir
         ])
         .setup(|app| {
             let handle = app.handle().clone();
