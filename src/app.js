@@ -1,5 +1,6 @@
 // 미리보기: PDF·이미지·문서·동영상을 열고, 보고, 표시하는 뷰어.
 import * as pdfjs from "./vendor/pdf.min.js";
+import { readZip, looksHevc, recentHandles, rememberHandle, forgetHandle, fileFromHandle, saveBlob } from "./web.js";
 import { toHtml, sanitize, FRAME_CSS, OFFICE_EXT, HTML_EXT, TEXT_EXT, kindName, looksText } from "./docs.js";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.js", import.meta.url).href;
@@ -7,6 +8,7 @@ const VENDOR = new URL("./vendor/", import.meta.url).href;
 
 const T = window.__TAURI__ ?? null;          // 브라우저에서 열면 null (시험용 대체 경로 사용)
 const PEEK = new URLSearchParams(location.search).has("peek");   // 빠른 미리보기 창
+const WEB = !T;   // 크롬북 등 브라우저에 설치한 웹 앱(파일은 파일 객체·핸들로 다룬다)
 const BASE = 96 / 72;                        // 100%에서 PDF 1pt가 차지하는 CSS 픽셀
 const MAX_PIXELS = 16e6;                     // 쪽 하나에 쓰는 캔버스 픽셀 상한
 const FONT = '"Segoe UI", "Malgun Gothic", "맑은 고딕", sans-serif';
@@ -198,7 +200,13 @@ function openExternal(url) {
 
 // ───────────────────────── 열기 ─────────────────────────
 async function pickAndOpen() {
-  if (!T) return $("filePick").click();
+  if (!T) {
+    // 크롬북: 파일 핸들을 받아 최근 항목에 기억한다(없으면 예전 방식).
+    if (!window.showOpenFilePicker) return $("filePick").click();
+    let h;
+    try { [h] = await window.showOpenFilePicker({ multiple: false }); } catch { return; }
+    return openHandle(h);
+  }
   const path = await T.dialog.open({ multiple: false, filters: [{ name: "모든 파일", extensions: ["*"] }, { name: "문서·이미지·미디어", extensions: ALL_EXT }] });
   if (path) await openPath(path);
 }
@@ -227,7 +235,7 @@ async function openPath(path) {
   // 압축 파일 안에서 연 파일이면 목록으로 돌아가는 단추를 띄운다.
   arcFrom = arcNext; arcNext = null;
   $("backArc").hidden = !arcFrom;
-  if (arcFrom) $("backArc").querySelector("span").textContent = baseName(arcFrom);
+  if (arcFrom) $("backArc").querySelector("span").textContent = srcName(arcFrom);
   let info = null;
   try {
     info = await T.core.invoke("file_info", { path }).catch(() => null);
@@ -302,7 +310,13 @@ async function openPath(path) {
 }
 
 // ───────── 압축 파일 ─────────
-let arcNext = null, arcFrom = null;   // 다음에 열 파일이 든 압축 파일 / 지금 파일이 든 압축 파일
+let arcNext = null, arcFrom = null;
+let webFile = null;   // 크롬북: 지금 연 파일 객체(내려받기용)
+/** 크롬북: 파일 핸들로 열고 최근 항목에 기억한다. */
+async function openHandle(h) {
+  try { return await openFileObject(await fileFromHandle(h), h); }
+  catch (e) { toast(`파일을 열 수 없습니다. (${e?.message ?? e})`); }
+}   // 다음에 열 파일이 든 압축 파일 / 지금 파일이 든 압축 파일
 /** 압축 파일: 임시 폴더에 자동으로 풀고 안의 파일 목록을 보여 준다. 파일이 하나뿐이면 곧바로 그 파일을 연다. */
 async function openArchive(path, name, seq) {
   toast("압축을 푸는 중…", 0);
@@ -311,11 +325,53 @@ async function openArchive(path, name, seq) {
   $("toast").hidden = true;
   const files = Array.isArray(l?.files) ? l.files : [];
   if (!files.length) throw new Error(l?.skipped ? "암호가 걸렸거나 손상되어 풀 수 있는 파일이 없습니다." : "빈 압축 파일입니다.");
-  if (files.length === 1) {
-    arcNext = path;
-    setTimeout(() => openPath(files[0].path), 0);
-    return;
-  }
+  const act = {
+    open: (f) => { arcNext = path; openPath(f.path); },
+    dl: (f) => downloadFile(f.path),
+    unpack: () => unpackArchive(path),
+    unpackLabel: "폴더에 압축 풀기", unpackTip: "이 압축 파일이 있는 폴더에 같은 이름의 폴더를 만들어 풉니다",
+  };
+  if (files.length === 1) return void setTimeout(() => act.open(files[0]), 0);
+  showArchive(name, path, files, l.skipped, act);
+}
+/** 크롬북: zip을 읽어 목록을 보여 준다(안의 파일은 누를 때 풀어 연다). */
+async function openArchiveWeb(file, bytes, seq) {
+  const { files, skipped } = readZip(bytes);
+  fresh(seq);
+  if (!files.length) throw new Error(skipped ? "암호가 걸렸거나 지원하지 않는 방식이라 풀 수 있는 파일이 없습니다." : "빈 압축 파일입니다.");
+  const take = async (f) => new File([await f.get()], f.name.split("/").pop(), { lastModified: file.lastModified });
+  const act = {
+    open: async (f) => { try { const inner = await take(f); arcNext = file; openFileObject(inner); } catch (e) { toast(`풀 수 없습니다. (${e?.message ?? e})`); } },
+    dl: async (f) => { try { const n = await saveBlob(new Blob([await f.get()]), f.name.split("/").pop()); if (n) toast(`‘${n}’에 내려받았습니다.`, 3200); } catch (e) { toast(`내려받을 수 없습니다. (${e?.message ?? e})`, 5000); } },
+    unpack: window.showDirectoryPicker ? () => unpackWeb(file, files) : null,
+    unpackLabel: "폴더에 모두 풀기", unpackTip: "고른 폴더 안에 같은 이름의 폴더를 만들어 모두 풉니다",
+  };
+  if (files.length === 1) return void setTimeout(() => act.open(files[0]), 0);
+  showArchive(file.name, null, files, skipped, act);
+}
+/** 크롬북: 고른 폴더에 압축 파일 이름의 폴더를 만들어 모두 푼다. */
+async function unpackWeb(file, files) {
+  let root;
+  try { root = await window.showDirectoryPicker({ mode: "readwrite" }); } catch { return; }
+  toast("압축을 푸는 중…", 0);
+  try {
+    const stem = file.name.replace(/\.[^.]+$/, "") || "압축 풀기";
+    let base = stem, n = 2;
+    for (;;) { try { await root.getDirectoryHandle(base); base = `${stem} (${n++})`; } catch { break; } }
+    const top = await root.getDirectoryHandle(base, { create: true });
+    for (const [i, f] of files.entries()) {
+      const parts = f.name.split("/");
+      let d = top;
+      for (const part of parts.slice(0, -1)) d = await d.getDirectoryHandle(part, { create: true });
+      const w = await (await d.getFileHandle(parts.at(-1), { create: true })).createWritable();
+      await w.write(await f.get()); await w.close();
+      if (i % 20 === 0) toast(`압축을 푸는 중… ${i + 1}/${files.length}`, 0);
+    }
+    toast(`‘${base}’ 폴더에 풀었습니다. (${files.length}개)`, 4000);
+  } catch (e) { toast(`압축을 풀 수 없습니다. (${e?.message ?? e})`, 5000); }
+}
+/** 압축 파일 목록 화면. act: open(f)·dl(f)·unpack()(없으면 단추 숨김) */
+function showArchive(name, path, files, skipped, act) {
   const e = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const total = files.reduce((a, f) => a + (f.size || 0), 0);
   const rows = files.slice(0, 5000).map((f, i) => {
@@ -332,8 +388,8 @@ async function openArchive(path, name, seq) {
     .dir{color:#8e8e93} td.kind{color:#6e6e73;white-space:nowrap;font-size:12px}
     .sheet.arcs{max-width:1000px;padding:28px 32px} table.list{table-layout:auto} td.dl{width:40px;padding:2px 6px} td.dl button{width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:#0a84ff;cursor:pointer;display:grid;place-items:center}
     td.dl button:hover{background:#dbe9ff} td.dl svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}</style><body><div class="sheet arcs">
-    <div class="arc"><b>${e(name)}</b><span class="sub">파일 ${files.length}개 · ${fmtSize(total)}${l.skipped ? ` · 풀지 못한 항목 ${l.skipped}개(암호·손상)` : ""} · 눌러서 열기</span>
-    <button data-act="unpack" title="이 압축 파일이 있는 폴더에 같은 이름의 폴더를 만들어 풉니다">폴더에 압축 풀기</button></div>
+    <div class="arc"><b>${e(name)}</b><span class="sub">파일 ${files.length}개 · ${fmtSize(total)}${skipped ? ` · 풀지 못한 항목 ${skipped}개(암호·손상)` : ""} · 눌러서 열기</span>
+    ${act.unpack ? `<button data-act="unpack" title="${e(act.unpackTip)}">${e(act.unpackLabel)}</button>` : ""}</div>
     <table class="grid list"><thead><tr><th>이름</th><th>종류</th><th>크기</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></body></html>`;
   frame.onload = () => {
     const d = frame.contentDocument;
@@ -345,14 +401,15 @@ async function openArchive(path, name, seq) {
     });
     d.addEventListener("contextmenu", (ev) => ev.preventDefault());
     d.addEventListener("click", (ev) => {
-      if (ev.target.closest?.("[data-act=unpack]")) return unpackArchive(path);
+      if (ev.target.closest?.("[data-act=unpack]")) return act.unpack?.();
       const dl = ev.target.closest?.("[data-dl]");
-      if (dl) return downloadFile(files[+dl.dataset.dl]?.path);
+      if (dl) { const f = files[+dl.dataset.dl]; return f && act.dl(f); }
       const tr = ev.target.closest?.("tr[data-i]");
       if (tr) pick(tr);
     });
   };
-  const pick = (tr) => { const f = files[+tr.dataset.i]; if (!f) return; arcNext = path; openPath(f.path); };
+  const pick = (tr) => { const f = files[+tr.dataset.i]; if (f) act.open(f); };
+  S.arcAct = act;
 }
 /** 압축 파일 옆에 폴더를 만들어 풀고 그 폴더를 탐색기로 연다. */
 async function unpackArchive(path) {
@@ -363,9 +420,12 @@ async function unpackArchive(path) {
     T.opener?.openPath(dir).catch(() => {});
   } catch (e) { toast(`압축을 풀 수 없습니다. (${e?.message ?? e})`, 5000); }
 }
-$("backArc").onclick = () => { if (arcFrom) openPath(arcFrom); };
+/** 압축 파일 등 '열 것': 경로(Windows) 또는 파일 객체(크롬북) */
+const srcName = (src) => (typeof src === "string" ? baseName(src) : src?.name ?? "");
+const openSrc = (src) => (typeof src === "string" ? openPath(src) : openFileObject(src));
+$("backArc").onclick = () => { if (arcFrom) openSrc(arcFrom); };
 // 마우스 뒤로 단추로도 목록으로
-addEventListener("mouseup", (e) => { if (e.button === 3 && arcFrom && !$("backArc").hidden) { e.preventDefault(); openPath(arcFrom); } });
+addEventListener("mouseup", (e) => { if (e.button === 3 && arcFrom && !$("backArc").hidden) { e.preventDefault(); openSrc(arcFrom); } });
 
 // ───────── 내려받기 ─────────
 const DL_ICON = '<svg viewBox="0 0 20 20"><path d="M10 3v10M5.5 8.8L10 13.3l4.5-4.5"/><path d="M3.5 13.5v1.5a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-1.5"/></svg>';
@@ -389,10 +449,14 @@ function showDown() {
   closePopups("down");
   const items = [];
   const stem = (S.name ?? "파일").replace(/\.[^.]+$/, "");
+  if (WEB && webFile && S.kind) items.push([arcFrom ? "이 파일 내려받기" : "원본 파일 내려받기", arcFrom ? `압축 파일(${srcName(arcFrom)}) 안에서 꺼내 저장` : "같은 파일의 사본을 다른 곳에 저장", async () => {
+    m.hidden = true;
+    try { const n = await saveBlob(webFile, webFile.name); if (n) toast(`‘${n}’에 내려받았습니다.`, 3200); } catch (e) { toast(`내려받을 수 없습니다. (${e?.message ?? e})`, 5000); }
+  }]);
   if (S.path && !/miribogi-screen\.bmp$/i.test(S.path)) items.push([arcFrom ? "이 파일 내려받기" : "원본 파일 내려받기", arcFrom ? `압축 파일(${baseName(arcFrom)}) 안에서 꺼내 저장` : "같은 파일의 사본을 다른 곳에 저장", () => downloadFile(S.path, S.name)]);
   if (S.kind === "media" && S.convFile) items.push(["재생용 MP4로 내려받기", "어디서나 재생되는 H.264 형식으로 바꾼 파일", () => downloadFile(S.convFile, `${stem} (H.264).mp4`)]);
   if (S.pages.length && !PEEK) items.push([S.dirty ? "필기 포함 PDF로 내려받기" : "PDF로 내려받기", "펜·형광펜·서명을 넣은 PDF로 저장", () => { m.hidden = true; save(); }]);
-  if (S.arcList?.length && S.path) items.push(["모두 내려받기(폴더에 압축 풀기)", "압축 파일 옆에 같은 이름의 폴더를 만들어 풀기", () => { m.hidden = true; unpackArchive(S.path); }]);
+  if (S.arcList?.length && S.arcAct?.unpack) items.push(["모두 내려받기(폴더에 압축 풀기)", WEB ? "고른 폴더에 같은 이름의 폴더를 만들어 풀기" : "압축 파일 옆에 같은 이름의 폴더를 만들어 풀기", () => { m.hidden = true; S.arcAct.unpack(); }]);
   m.replaceChildren(...(items.length ? items.map(([t, sub, f]) => { const b = el("button", { role: "menuitem" }); b.append(t, el("small", {}, sub)); b.onclick = f; return b; }) : [el("div", { className: "empty" }, "내려받을 수 있는 것이 없습니다.")]));
   const r = $("btnDown").getBoundingClientRect();
   m.hidden = false;
@@ -409,12 +473,21 @@ $("downMenu").addEventListener("keydown", (e) => {
   else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); bs[(i + (e.key === "ArrowDown" ? 1 : -1) + bs.length) % bs.length]?.focus(); }
 });
 
-async function openFileObject(file) {
-  if (!file || !(await confirmDiscard())) return;
+async function openFileObject(file, handle = null) {
+  if (!file || !(await confirmDiscard())) { arcNext = null; return; }
   const seq = ++openSeq;
   const ext = extOf(file.name);
   const info = { size: file.size, modified: file.lastModified };
+  arcFrom = arcNext; arcNext = null;
+  $("backArc").hidden = !arcFrom;
+  if (arcFrom) $("backArc").querySelector("span").textContent = srcName(arcFrom);
+  webFile = file;
+  if (handle) rememberHandle(handle).then(showRecent);
   try {
+    if (ARC_EXT.includes(ext)) {
+      if (!["zip", "jar", "apk", "vsix", "nupkg", "xpi", "whl"].includes(ext)) return showInfo(file.name, null, info, "크롬북 버전은 zip 압축만 풀 수 있습니다. 7z·rar 등은 크롬북 파일 앱에서 풀어 주세요.");
+      return await openArchiveWeb(file, new Uint8Array(await file.arrayBuffer()), seq);
+    }
     if (MEDIA_EXT.includes(ext)) return openMedia(URL.createObjectURL(file), file.name, null, AUDIO_EXT.includes(ext), info, true);
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (HTML_EXT.includes(ext)) await openHtml(bytes, ext, file.name, null, seq);
@@ -423,7 +496,7 @@ async function openFileObject(file) {
       const kind = bytes.length ? sniff(bytes.subarray(0, 65536)) : "text";
       if (kind === "pdf" || kind === "image") await openBytes(bytes, file.name, null, seq);
       else if (kind === "text") await openHtml(bytes, "txt", file.name, null, seq);
-      else if (kind === "zip") await openHtml(bytes, "zip", file.name, null, seq);
+      else if (kind === "zip") await openArchiveWeb(file, bytes, seq);
       else showInfo(file.name, null, info);
     }
   } catch (e) {
@@ -446,7 +519,7 @@ function resetDoc(kind, name, path) {
   S.findToken++; S.docToken++;
   if (ocrRun) { ocrRun = null; if (/^텍스트 인식/.test($("toast").textContent)) $("toast").hidden = true; }
   if (screenSide !== null) { document.body.classList.toggle("noside", screenSide); screenSide = null; }
-  Object.assign(S, { kind, doc: null, bytes: null, name, path, locked: false, pages: [], undo: [], redo: [], hits: [], hitIdx: -1, current: 0, zoom: 1, ocrAuto: false, converted: false, convFile: null, arcList: null });
+  Object.assign(S, { kind, doc: null, bytes: null, name, path, locked: false, pages: [], undo: [], redo: [], hits: [], hitIdx: -1, current: 0, zoom: 1, ocrAuto: false, converted: false, convFile: null, arcList: null, arcAct: null });
   document.body.dataset.kind = kind ?? "";
   document.body.classList.toggle("empty", !kind);
   $("info").hidden = true; document.body.classList.remove("info");
@@ -744,6 +817,10 @@ function openMedia(src, name, path, audio = false, info = null, isUrl = false) {
   // 소리만 나오고 화면이 없는 경우(HEVC 등 영상 코덱을 못 풀 때 오류 없이 이렇게 된다): 영상 트랙이 있으면 변환으로 넘어간다.
   video.onloadedmetadata = async () => {
     if (seq !== openSeq || audio || video.videoWidth || video.getAttribute("src") !== cur) return;
+    // 크롬북: 영상을 못 풀고 소리만 나오는 경우(HEVC 등)를 알아내 안내한다.
+    if (WEB && webFile && /\.(mp4|m4v|mov|3gp)$/i.test(webFile.name)) {
+      if (await looksHevc(webFile).catch(() => false)) { if (seq === openSeq) { video.pause(); return mediaFail(name, null, info, ["영상 없음(HEVC)"], null, seq); } return; }
+    }
     const codecs = T && path && !isUrl ? await T.core.invoke("media_probe", { path }).then((c) => (Array.isArray(c) ? c : [])).catch(() => []) : [];
     if (seq !== openSeq || video.getAttribute("src") !== cur) return;
     if (codecs.some((c) => VIDEO_CODEC.has(c)) && !changed) {
@@ -919,6 +996,8 @@ async function mediaFail(name, path, info, errs, convErr, seq) {
   let msg;
   if (hevc) msg = "HEVC(H.265)로 저장된 동영상인데 재생할 수 있게 바꾸지 못했습니다. 기본 앱(곰플레이어 등)으로 열어 보세요. 트레이 메뉴의 진단 로그에 원인이 남아 있습니다.";
   else msg = `이 PC에서는 이 형식${named.length ? `(${named.join(" · ")})` : "(코덱)"}을 재생할 수 없습니다. 기본 앱으로 열어 보세요.`;
+  if (WEB && errs.some((x) => /HEVC/.test(x))) msg = "HEVC(H.265)로 저장된 동영상입니다(아이폰 촬영 영상 등). 이 기기의 크롬은 HEVC 영상을 풀 수 없습니다. 크롬북 ‘갤러리’ 앱으로 열어 보세요.";
+  else if (WEB) msg = "이 기기의 크롬에서는 이 동영상·소리 형식(예: 아이폰 HEVC 영상)을 재생할 수 없습니다. 크롬북 ‘갤러리’ 앱으로 열어 보세요.";
   showInfo(name, path, info, msg);
 }
 
@@ -2081,7 +2160,7 @@ function onKey(e) {
     e.preventDefault();
     const findStep = (d) => { if ($("find").hidden) toggleFind(true); else RUN[d > 0 ? "findEnter" : "findBack"](); };
     const run = {
-      keys: [!PEEK, keySettings], open: [!PEEK, pickAndOpen], save: [paged && !PEEK, save], download: [!!S.kind && !!T, () => showDown()], find: [has, () => toggleFind(true)], print: [has, printDoc], ocr: [paged && !PEEK, ocrAll],
+      keys: [!PEEK, keySettings], open: [!PEEK, pickAndOpen], save: [paged && !PEEK, save], download: [!!S.kind, () => showDown()], find: [has, () => toggleFind(true)], print: [has, printDoc], ocr: [paged && !PEEK, ocrAll],
       findNext: [has, () => findStep(1)], findPrev: [has, () => findStep(-1)],
       side: [paged, () => $("btnSide").click()], undo: [paged && !PEEK, undo], redo: [paged && !PEEK, redo],
       zoomIn: [has, () => setZoom(S.zoom * 1.2)], zoomOut: [has, () => setZoom(S.zoom / 1.2)], fit: [has, () => setZoom(fitZoom())], actual: [has, () => setZoom(1)],
@@ -2403,10 +2482,9 @@ async function save() {
       await T.core.invoke("write_file", out.bytes, { headers: { "x-path": encodeURIComponent(path) } });
       toast(`‘${baseName(path)}’에 저장했습니다.${done}`, done ? 6000 : 3200);
     } else {
-      const a = el("a", { href: URL.createObjectURL(new Blob([out.bytes])), download: name });
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      toast(`저장했습니다.${done}`);
+      const n = await saveBlob(new Blob([out.bytes], { type: out.ext === "pdf" ? "application/pdf" : "image/png" }), name);
+      if (!n) { $("toast").hidden = true; return; }
+      toast(`‘${n}’에 저장했습니다.${done}`, done ? 6000 : 3200);
     }
     setDirty(false);
   } catch (e) {
@@ -2456,7 +2534,20 @@ function fileIcon(name, dir = false) {
   n.querySelector(".badge").textContent = dir ? "" : ext.toUpperCase().slice(0, 5);
   return n;
 }
+/** 크롬북: 최근 항목(파일 핸들) */
+async function showRecentWeb() {
+  const list = await recentHandles();
+  if (S.kind) return;
+  $("recent").hidden = !list.length;
+  $("recentList").replaceChildren(...list.map(({ name, handle }, i) => {
+    const forget = el("span", { className: "x", title: "목록에서 제거", onclick: async (e) => { e.stopPropagation(); await forgetHandle(i); showRecentWeb(); } }, "×");
+    const b = el("button", { onclick: () => openHandle(handle), title: name },
+      fileIcon(name), el("span", { className: "name", textContent: name }), el("small", { textContent: kindName(extOf(name)) }), forget);
+    return el("li", { style: `--i:${i}` }, b);
+  }));
+}
 function showRecent() {
+  if (WEB) return void showRecentWeb();
   const list = T && !PEEK ? recentList() : [];
   $("recent").hidden = !list.length;
   $("recentList").replaceChildren(...list.map((path, i) => {
@@ -2514,9 +2605,20 @@ if (T) {
     takePending();
   }
 } else {
+  // 크롬북 파일 앱의 '연결 프로그램'으로 열었을 때
+  if ("launchQueue" in window) window.launchQueue.setConsumer(async (p) => { const h = p.files?.[0]; if (h) openHandle(h); });
+  if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
   window.addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dragging"); });
   window.addEventListener("dragleave", () => document.body.classList.remove("dragging"));
-  window.addEventListener("drop", (e) => { e.preventDefault(); document.body.classList.remove("dragging"); openFileObject(e.dataTransfer.files[0]); });
+  window.addEventListener("drop", async (e) => {
+    e.preventDefault(); document.body.classList.remove("dragging");
+    // 끌어다 놓은 항목은 이 순간에만 읽을 수 있다: 파일과 핸들 요청을 먼저 잡아 둔다.
+    const f = e.dataTransfer.files[0];
+    const item = [...(e.dataTransfer.items ?? [])].find((i) => i.kind === "file");
+    const h = await item?.getAsFileSystemHandle?.()?.catch(() => null);
+    if (h?.kind === "file") return openHandle(h);
+    openFileObject(f);
+  });
 }
 window.addEventListener("contextmenu", (e) => { if (!/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) e.preventDefault(); });
 

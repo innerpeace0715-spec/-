@@ -7,6 +7,7 @@ PDF와 이미지를 열고, 보고, 표시하는 Windows용 뷰어 (Tauri 2, Rus
 - 글자: 글자 선택·복사(V). 스캔 문서와 사진은 고르거나 찾을 때 자동으로 텍스트를 인식한다(다시 인식 Ctrl+R). 서클 투 서치(Q): 동그라미로 두르거나 글자를 눌러 검색·번역·Google 렌즈 이미지 검색
 - 빠른 미리보기: 탐색기에서 파일에 커서를 올리거나 고르고 스페이스, Enter나 Ctrl+M으로 뷰어 창에서 열기. 트레이에서 켜고 끌 수 있다.
 - 화면 서클 투 서치: Ctrl+Shift+Space로 화면을 찍어 바로 둘러 검색
+- 크롬북(웹 앱): https://innerpeace0715-spec.github.io/-/ 를 크롬으로 열고 주소창 오른쪽의 설치 단추(또는 ⋮ → 전송, 저장, 공유 → 앱 설치)를 누르면 앱처럼 쓴다. 파일 앱에서 파일을 오른쪽 클릭 → ‘연결 프로그램’ → 미리보기로 연다. 인터넷 없이도 열린다. PDF·사진·한글·Office 간이 보기, 펜·형광펜·서명, 찾기, 글자 인식, 동영상, zip(한글 이름 포함, 폴더에 모두 풀기), 내려받기, 최근 항목이 된다. Windows 전용인 탐색기 빠른 미리보기·트레이·전역 단축키·화면 서클 투 서치·Word 원본 레이아웃·HEVC 변환·7z/rar는 빠진다. 소스는 src/(같은 코드), web/build.mjs가 docs/로 만든다.
 - 내려받기(위 막대의 ↓ 단추, Ctrl+Shift+S): 지금 보는 파일의 사본을 원하는 곳(기본: 바탕 화면\미리보기)에 저장한다. 압축 파일 안의 파일, HEVC 동영상을 바꾼 재생용 MP4, 필기를 넣은 PDF도 내려받을 수 있고, 압축 목록의 각 줄 끝 ↓ 단추로 파일 하나씩도 받는다.
 - 압축 파일(zip·7z·rar·tar·gz 등): 열면 자동으로 풀어 안의 파일 목록을 보여 주고, 누르면 그 파일을 바로 연다(파일이 하나뿐이면 곧장 연다). 왼쪽 아래 단추나 마우스 뒤로 단추로 목록으로 돌아가고, ‘폴더에 압축 풀기’로 압축 파일 옆에 풀 수 있다. 한국어 Windows에서 만든 zip의 한글 이름도 바르게 나온다. 7z·rar 등은 Windows에 든 tar.exe로 푼다.
 - 재생: 화면에서 바로 못 트는 코덱(아이폰 HEVC 등)은 앱에 든 해독기(FFmpeg·OpenH264, src-tauri/bin/ffmpeg-README.txt, 그래픽카드 우선)로 H.264로 바꾸면서 0.2초 단위로 만들어지는 앞부분부터 바로 재생하고(변환본은 7일 보관, 다시 열면 즉시), 해독기로 안 되면 Windows 변환기를 쓰며, 그래도 안 되면 코덱 이름과 해결 방법을 알려 준다. 유리 재생 막대(재생 위치·남은 시간, 10초 건너뛰기, 재생 속도 0.5~2×, 소리, 반복, PIP, 전체 화면). 기본 키는 Space 재생/일시 정지, ←/→ 5초, J/L 10초, Shift+</> 속도, = 기본 속도, ↑/↓ 소리, M 음소거, R 반복, I PIP, F 전체 화면, ,/. 한 프레임.
@@ -17,7 +18,7 @@ PDF와 이미지를 열고, 보고, 표시하는 Windows용 뷰어 (Tauri 2, Rus
 
 ## 설치 파일 받기
 
-[미리보기_2.8.2_x64-setup.exe](https://github.com/innerpeace0715-spec/-/raw/claude/dreamy-ptolemy-xx9ove/installer/%EB%AF%B8%EB%A6%AC%EB%B3%B4%EA%B8%B0_2.8.2_x64-setup.exe)
+[미리보기_2.9.0_x64-setup.exe](https://github.com/innerpeace0715-spec/-/raw/claude/dreamy-ptolemy-xx9ove/installer/%EB%AF%B8%EB%A6%AC%EB%B3%B4%EA%B8%B0_2.9.0_x64-setup.exe)
 
 ## 빌드
 

@@ -1,0 +1,129 @@
+{
+  "id": "./",
+  "name": "미리보기",
+  "short_name": "미리보기",
+  "description": "PDF·사진·한글·Office·동영상·압축 파일 보기와 필기",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#eef0f6",
+  "theme_color": "#eef0f6",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": {
+        "application/pdf": [
+          ".pdf"
+        ],
+        "image/*": [
+          ".png",
+          ".jpg",
+          ".jpeg",
+          ".jfif",
+          ".gif",
+          ".bmp",
+          ".webp",
+          ".avif",
+          ".svg",
+          ".ico",
+          ".heic",
+          ".tif",
+          ".tiff"
+        ],
+        "video/*": [
+          ".mp4",
+          ".m4v",
+          ".mov",
+          ".webm",
+          ".mkv",
+          ".ogv",
+          ".3gp"
+        ],
+        "audio/*": [
+          ".mp3",
+          ".wav",
+          ".m4a",
+          ".aac",
+          ".ogg",
+          ".oga",
+          ".opus",
+          ".flac",
+          ".weba"
+        ],
+        "application/zip": [
+          ".zip"
+        ],
+        "text/plain": [
+          ".txt",
+          ".md",
+          ".markdown",
+          ".csv",
+          ".tsv",
+          ".json",
+          ".log",
+          ".xml",
+          ".yaml",
+          ".yml",
+          ".ini",
+          ".html",
+          ".htm"
+        ],
+        "application/x-hwp": [
+          ".hwp",
+          ".hwpx",
+          ".hwt",
+          ".cell",
+          ".show"
+        ],
+        "application/msword": [
+          ".doc",
+          ".docx",
+          ".rtf",
+          ".odt"
+        ],
+        "application/vnd.ms-excel": [
+          ".xls",
+          ".xlsx",
+          ".ods"
+        ],
+        "application/vnd.ms-powerpoint": [
+          ".ppt",
+          ".pptx",
+          ".odp"
+        ],
+        "application/epub+zip": [
+          ".epub"
+        ],
+        "font/ttf": [
+          ".ttf",
+          ".otf",
+          ".woff",
+          ".woff2"
+        ]
+      },
+      "launch_type": "single-client"
+    }
+  ],
+  "launch_handler": {
+    "client_mode": "focus-existing"
+  }
+}
