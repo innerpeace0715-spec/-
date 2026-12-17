@@ -24,20 +24,30 @@ for (const lang of ["kor", "eng"]) {
   cpSync(`${nm}/@tesseract.js-data/${lang}/4.0.0_best_int/${lang}.traineddata.gz`, `${out}/tess/lang/${lang}.traineddata.gz`);
 }
 
-// 한글(HWP) 뷰어: node용 fs 참조를 빈 모듈로 바꿔 브라우저용으로 묶는다.
+// 한글(HWP) 뷰어: 원본을 고쳐 쓴 뒤(아래), node용 fs 참조를 빈 모듈로 바꿔 브라우저용으로 묶는다.
+// 고친 곳
+//  1) 그림·표 위치(세로·가로 어긋남)는 부호 있는 값인데 부호 없이 읽어, 음수가 약 42억이 되어 문서가 끝없이 길어졌다.
+//  2) 표의 캡션(제목 글)도 표 칸으로 읽다가 자료 끝을 넘어 문서 전체를 못 열었다(한글 2005 등 옛 문서). 칸 정보가 없으면 칸으로 넣지 않는다.
+//  3) 자료 끝을 넘어 읽으면 오류로 멈추는 대신 0을 돌려준다(옛 판 문서에서 일부 칸이 짧은 경우).
+{
+  const dir = `${nm}/hwp.js/build`;
+  let src = readFileSync(`${dir}/esm.js`, "utf8");
+  const fix = (from, to, what) => { if (!src.includes(from)) throw new Error(`hwp.js 고칠 곳을 찾지 못했습니다: ${what}(라이브러리 판이 바뀐 듯)`); src = src.split(from).join(to); };
+  fix("control.verticalOffset = reader.readUInt32();", "control.verticalOffset = reader.readUInt32() | 0;", "세로 위치");
+  fix("control.horizontalOffset = reader.readUInt32();", "control.horizontalOffset = reader.readUInt32() | 0;", "가로 위치");
+  fix("        if (isTable(control)) {\n          var options = this.visitCellListHeader(byteReader);",
+      "        if (isTable(control) && record.size - byteReader.offsetByte >= 24) {\n          var options = this.visitCellListHeader(byteReader);", "표 캡션");
+  for (const [get, n] of [["getUint32", 4], ["getInt32", 4], ["getUint16", 2], ["getInt8", 1], ["getUint8", 1]]) {
+    const a = n > 1 ? `this.view.${get}(this.offsetByte, true)` : `this.view.${get}(this.offsetByte)`;
+    fix(a, `(this.offsetByte + ${n} <= this.view.byteLength ? ${a} : 0)`, `읽기 ${get}`);
+  }
+  writeFileSync(`${dir}/esm.patched.js`, src);
+}
 mkdirSync("node_modules/.stub", { recursive: true });
 writeFileSync("node_modules/.stub/fs.js", "export default {}; export const readFileSync = () => { throw new Error('fs 없음'); };");
 await build({
-  entryPoints: [`${nm}/hwp.js/build/esm.js`], bundle: true, format: "esm", minify: true, platform: "browser",
+  entryPoints: [`${nm}/hwp.js/build/esm.patched.js`], bundle: true, format: "esm", minify: true, platform: "browser",
   alias: { fs: "./node_modules/.stub/fs.js" }, outfile: `${out}/hwp.js`, logLevel: "error",
   define: { global: "globalThis", "process.env.NODE_ENV": '"production"' },
 });
-// hwp.js 고침: 그림·표 위치(세로·가로 어긋남)는 부호 있는 값인데 부호 없이 읽어, 음수가 약 42억이 되어
-// 문서가 끝없이 길어지는 문제(위치가 수천만 pt인 개체). 32비트 부호 있는 값으로 읽는다.
-{
-  const f = `${out}/hwp.js`, src = readFileSync(f, "utf8");
-  const bad = /(\w)\.verticalOffset=(\w)\.readUInt32\(\),\1\.horizontalOffset=\2\.readUInt32\(\)/;
-  if (!bad.test(src)) throw new Error("hwp.js 고칠 곳을 찾지 못했습니다(라이브러리 판이 바뀐 듯)");
-  writeFileSync(f, src.replace(bad, "$1.verticalOffset=$2.readUInt32()|0,$1.horizontalOffset=$2.readUInt32()|0"));
-}
 console.log("vendor 복사 완료");

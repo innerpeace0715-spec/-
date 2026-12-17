@@ -144,7 +144,8 @@ try {
 } catch {}
 const saveCfg = () => localStorage.setItem("cfg", JSON.stringify(S.cfg));
 window.__app = S; // 시험 스크립트용
-if (PEEK) document.body.classList.add("peek", "noside");
+document.body.classList.add("noside");   // 쪽 축소판(사이드바)은 숨긴 채로 시작한다(단추·단축키로 열기)
+if (PEEK) document.body.classList.add("peek");
 
 // ───────────────────────── 공통 도우미 ─────────────────────────
 let toastTimer;
@@ -1379,10 +1380,11 @@ async function buildTextLayer(p) {
       measureCtx ??= document.createElement("canvas").getContext("2d");
       for (const it of p.text ?? []) {
         const span = el("span", { textContent: it.t + " " });
-        const size = it.h * 0.9;
+        const b = it.q ?? it;   // 휜 책 사진의 낱말은 글줄을 따라 기운 상자로 놓는다
+        const size = b.h * 0.9;
         measureCtx.font = `${size}px ${FONT}`;
         const mw = measureCtx.measureText(it.t).width || 1;
-        span.style.cssText = `left:calc(var(--scale-factor)*${it.x}px);top:calc(var(--scale-factor)*${it.y}px);font:calc(var(--scale-factor)*${size}px) ${FONT};transform:scaleX(${it.w / mw})`;
+        span.style.cssText = `left:calc(var(--scale-factor)*${b.x}px);top:calc(var(--scale-factor)*${b.y}px);font:calc(var(--scale-factor)*${size}px) ${FONT};transform-origin:0 0;transform:${it.q ? `rotate(${it.q.a}rad) ` : ""}scaleX(${b.w / mw})`;
         div.append(span);
       }
     } else {
@@ -2077,11 +2079,10 @@ async function keySettings() {
   const HOT_DEF = { quick: 0x20, circle: 0x20 | (5 << 16) };
   const items = [
     ...Object.keys(SHORTCUTS).map((id) => ({ id, group: SHORTCUTS[id][0], label: SHORTCUTS[id][1], kind: "combo" })),
-    ...(hot ? [{ id: "quick", group: "global", label: "빠른 미리보기(탐색기에서)", kind: "global" }, { id: "circle", group: "global", label: "화면에서 서클 투 서치", kind: "global" }] : []),
+    ...(hot ? [{ id: "quick", group: "global", label: "탐색기에서 바로 열기", kind: "global" }, { id: "circle", group: "global", label: "화면에서 서클 투 서치", kind: "global" }] : []),
   ];
   const FIXED = [
     ["대화상자·메뉴 닫기", "Esc"], ["전체 화면 끝내기", "Esc"],
-    ["빠른 미리보기 닫기", () => "Esc · " + (hot ? hotkeyName(hot.quick) : "Space")], ["빠른 미리보기 → 메인 창", () => "Enter · " + comboName(S.akeys.main)],
     ["다시 실행(보조)", "Ctrl + Shift + Z"], ["확대·축소(보조)", "Ctrl + 숫자판 + / −, Ctrl + 마우스 휠"],
     ["복사 · 붙여넣기 · 모두 선택", "Ctrl + C · V · A"], ["새로 고침 막기", "F5"],
   ];
@@ -2465,7 +2466,7 @@ async function ocrAll(auto = false) {
       if (token !== S.docToken) return;
       if (run.stop) { toast(`텍스트 인식을 중단했습니다. (${n} / ${targets.length}페이지 완료)`); return; }
       engine = r.engine;
-      p.text = r.words.map((w) => ({ t: w.text, s: w.text.toLowerCase(), x: w.x / k, y: w.y / k, w: w.w / k, h: w.h / k }));
+      p.text = r.words.map((w) => ({ t: w.text, s: w.text.toLowerCase(), x: w.x / k, y: w.y / k, w: w.w / k, h: w.h / k, q: w.q && { x: w.q.x / k, y: w.q.y / k, w: w.q.w / k, h: w.q.h / k, a: w.q.a } }));
       p.ocr = true; p.index = null; found += r.words.length;
       p.tl?.remove(); p.tl = null;
       if (p.visible) buildTextLayer(p);

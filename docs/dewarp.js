@@ -7,7 +7,7 @@
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
 /** 캔버스를 회색 값 배열로(배경 밝기로 나눠 그림자를 없앤 값). */
-function flatGray(cv) {
+function flatGray(cv, info) {
   const { width: w, height: h } = cv;
   const d = cv.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
   const g = new Float32Array(w * h);
@@ -35,6 +35,7 @@ function flatGray(cv) {
     }
     bg2[cy * cw + cx] = (m + s / n) / 2;
   }
+  if (info) Object.assign(info, { bg2, cs, cw, ch });
   const out = new Float32Array(w * h);
   for (let y = 0; y < h; y++) {
     const fy = clamp((y + 0.5) / cs - 0.5, 0, ch - 1), y0 = Math.floor(fy), y1 = Math.min(ch - 1, y0 + 1), ty = fy - y0;
@@ -87,15 +88,13 @@ function ncc(a, b, y0, y1, k) {
 }
 
 /**
- * 휘어진 글줄을 편다.
- * @param {HTMLCanvasElement} cv 인식기에 넘길 캔버스
- * @returns {{cv: HTMLCanvasElement, srcY: (x: number, y: number) => number, bend: number} | null}
- *   편 그림과, 편 그림의 (x, y)가 원래 그림에서 몇 번째 줄(y)이었는지 알려 주는 함수. 거의 곧으면 null.
+ * 그림을 작게 줄여 글줄 간격과 휜 정도를 잰다(빠르다). 펴기·배율 정하기에 함께 쓴다.
+ * @returns {{A: number, L: number, bend: number, field: object | null}}
+ *   A: 분석 배율, L: 원래 그림 기준 줄 간격(못 찾으면 0), bend: 원래 그림 기준 휜 정도, field: 펼 만큼 휘었으면 펴기 정보
  */
-export function dewarp(cv) {
+export function analyze(cv) {
   const W = cv.width, H = cv.height;
-  if (W < 200 || H < 200) return null;
-  // 분석은 작은 그림으로(빠르게)
+  if (W < 200 || H < 200) return { A: 1, L: 0, bend: 0, field: null };
   const A = Math.min(1, 1100 / Math.max(W, H));
   const aw = Math.max(1, Math.round(W * A)), ah = Math.max(1, Math.round(H * A));
   const small = document.createElement("canvas");
@@ -103,7 +102,8 @@ export function dewarp(cv) {
   const sctx = small.getContext("2d", { willReadFrequently: true });
   sctx.fillStyle = "#fff"; sctx.fillRect(0, 0, aw, ah);
   sctx.drawImage(cv, 0, 0, aw, ah);
-  const g = flatGray(small);
+  const bgInfo = {};
+  const g = flatGray(small, bgInfo);
   // 글자 농도(0~1)
   const ink = new Float32Array(aw * ah);
   for (let i = 0; i < ink.length; i++) ink[i] = clamp((200 - g[i]) / 140, 0, 1);
@@ -115,22 +115,26 @@ export function dewarp(cv) {
     const x0 = Math.floor(s * sw), x1 = Math.floor((s + 1) * sw);
     const p = new Float32Array(ah);
     for (let y = 0; y < ah; y++) { let t = 0; for (let x = x0; x < x1; x++) t += ink[y * aw + x]; p[y] = t; }
-    // 살짝 부드럽게
     const q = new Float32Array(ah);
     for (let y = 0; y < ah; y++) q[y] = (p[Math.max(0, y - 1)] + 2 * p[y] + p[Math.min(ah - 1, y + 1)]) / 4;
     prof.push(q);
   }
-  // 줄 간격: 가운데 쪽 띠들로(가장자리는 여백·제본)
+  // 줄 간격: 좁은 띠마다 따로 재서 가운데 값을 쓴다(글이 조금 기울어도 넓게 더하면 줄이 뭉개져 두세 배로 잘못 잰다).
+  const total = prof.map((p) => p.reduce((a, b) => a + b, 0));
+  const busy = [...total].sort((a, b) => b - a)[Math.floor(S / 4)] || 0;
+  const Ls = [];
+  let tried = 0;
+  for (let s = 0; s < S; s++) if (total[s] > busy * 0.3) { tried++; const l = linePeriod(prof[s]); if (l) Ls.push(l); }
+  Ls.sort((a, b) => a - b);
+  let L = Ls.length >= 3 ? Ls[Math.floor(Ls.length / 2)] : 0;
+  // 글줄이라면 띠 대부분이 같은 간격을 낸다. 제각각이면(사진·그림) 글이 아니다.
+  if (L && Ls.filter((l) => Math.abs(l - L) <= L * 0.15).length < tried * 0.5) L = 0;
+  // 가운데 쪽 띠를 모두 더한 것이 비슷하게 나오면 그것을 쓴다(잡음이 적다).
   const mid = new Float32Array(ah);
   for (let s = Math.floor(S * 0.2); s < Math.ceil(S * 0.8); s++) for (let y = 0; y < ah; y++) mid[y] += prof[s][y];
-  let L = linePeriod(mid);
-  if (!L) {
-    // 두 쪽 펼침이면 한쪽씩 따로 본다
-    const left = new Float32Array(ah), right = new Float32Array(ah);
-    for (let s = 0; s < S; s++) for (let y = 0; y < ah; y++) (s < S / 2 ? left : right)[y] += prof[s][y];
-    L = linePeriod(left) || linePeriod(right);
-  }
-  if (!L || L < 5) return null;
+  const Lm = linePeriod(mid);
+  if (Lm && (!L || Math.abs(Lm - L) < L * 0.15)) L = Lm;
+  if (!L || L < 5) return { A, L: 0, bend: 0, field: null };
   const K = Math.max(2, Math.floor(L * 0.45));     // 이웃 띠 사이에서 찾을 최대 어긋남(다음 줄로 건너뛰지 않게)
   const step = Math.max(3, Math.round(L / 2));      // 높이 방향 표본 간격
   const win = Math.round(L * 1.6);                  // 비교할 창의 절반 높이
@@ -139,9 +143,10 @@ export function dewarp(cv) {
   const energy = (p, y0, y1) => { let t = 0; for (let y = Math.max(0, y0); y < Math.min(p.length, y1); y++) t += p[y]; return t; };
   const minInk = sw * L * 0.04;
   // 이웃 띠 s→s+1의 어긋남 k[s][i] (띠 s의 높이 ys[i] 기준). 모르면 NaN.
-  const kk = [];
+  const kk = [], okRate = [];
   for (let s = 0; s + 1 < S; s++) {
     const a = prof[s], b = prof[s + 1], row = new Float32Array(NY);
+    let ok = 0;
     for (let i = 0; i < NY; i++) {
       const y0 = ys[i] - win, y1 = ys[i] + win;
       if (energy(a, y0, y1) < minInk * 2 || energy(b, y0, y1) < minInk * 2) { row[i] = NaN; continue; }
@@ -149,60 +154,97 @@ export function dewarp(cv) {
       const c = [];
       for (let k = -K; k <= K; k++) { const v = ncc(a, b, Math.max(0, y0), Math.min(ah, y1), k); c.push(v); if (v > best) { best = v; bk = k; } }
       if (best < 0.35) { row[i] = NaN; continue; }
-      // 봉우리 둘레로 소수점 위치까지
       const j = bk + K, l = c[j - 1], r = c[j + 1];
       const den = l !== undefined && r !== undefined ? l - 2 * c[j] + r : 0;
       row[i] = bk + (den < 0 ? clamp((0.5 * (l - r)) / den, -0.5, 0.5) : 0);
+      ok++;
     }
-    // 빈 곳은 위아래 값으로 채운다
+    okRate.push(ok / NY);
     fillGaps(row);
     kk.push(row);
   }
+  // 가장자리(제본 쪽) 띠는 글자가 적어 어긋남을 못 찾는 일이 많다. 그럴 땐 안쪽 띠의 기울기 변화를 그대로 이어 간다
+  // (책 면은 제본으로 갈수록 더 가파르게 휜다).
+  const extend = (s, n1, n2) => {
+    for (let i = 0; i < NY; i++) kk[s][i] = clamp(2 * kk[n1][i] - kk[n2][i], -K, K);
+  };
+  const solid = okRate.map((r) => r >= 0.15);
+  for (let s = 1; s < kk.length; s++) if (!solid[s] && solid[s - 1] && s >= 2 && solid[s - 2]) { extend(s, s - 1, s - 2); solid[s] = true; }
+  for (let s = kk.length - 2; s >= 0; s--) if (!solid[s] && solid[s + 1] && s + 2 < kk.length && solid[s + 2]) { extend(s, s + 1, s + 2); solid[s] = true; }
+
   // 가운데 띠를 기준(0)으로 양옆으로 쌓아 간다: D[s][i] = 기준 높이 ys[i]의 글줄이 띠 s에서 있는 높이 - ys[i]
   const c0 = Math.floor(S / 2);
   const D = Array.from({ length: S }, () => new Float32Array(NY));
   const at = (row, y) => { const f = clamp(y / step, 0, NY - 1), i = Math.floor(f), j = Math.min(NY - 1, i + 1); return row[i] * (1 - (f - i)) + row[j] * (f - i); };
   for (let s = c0 + 1; s < S; s++) for (let i = 0; i < NY; i++) { const y = ys[i] + D[s - 1][i]; D[s][i] = D[s - 1][i] + (at(kk[s - 1], y) || 0); }
   for (let s = c0 - 1; s >= 0; s--) for (let i = 0; i < NY; i++) { const y = ys[i] + D[s + 1][i]; D[s][i] = D[s + 1][i] - (at(kk[s], y) || 0); }
-  // 띠 방향·높이 방향으로 부드럽게(튀는 값 줄이기)
+  // 띠 방향·높이 방향으로 부드럽게(튀는 값 줄이기). 끝은 기울기를 이어 붙여 가장자리의 휨이 깎이지 않게 한다.
   for (let pass = 0; pass < 3; pass++) {
     for (let i = 0; i < NY; i++) {
       const col = D.map((r) => r[i]);
-      for (let s = 0; s < S; s++) D[s][i] = (col[Math.max(0, s - 1)] + 2 * col[s] + col[Math.min(S - 1, s + 1)]) / 4;
+      const get = (s) => (s < 0 ? 2 * col[0] - col[1] : s >= S ? 2 * col[S - 1] - col[S - 2] : col[s]);
+      for (let s = 0; s < S; s++) D[s][i] = (get(s - 1) + 2 * col[s] + get(s + 1)) / 4;
     }
     for (let s = 0; s < S; s++) {
       const r = D[s].slice();
       for (let i = 0; i < NY; i++) D[s][i] = (r[Math.max(0, i - 1)] + 2 * r[i] + r[Math.min(NY - 1, i + 1)]) / 4;
     }
   }
-  let lo = Infinity, hi = -Infinity, bend = 0;
+  let bend = 0;
   for (let i = 0; i < NY; i++) {
     let a = Infinity, b = -Infinity;
     for (let s = 0; s < S; s++) { a = Math.min(a, D[s][i]); b = Math.max(b, D[s][i]); }
-    bend = Math.max(bend, b - a); lo = Math.min(lo, a); hi = Math.max(hi, b);
+    bend = Math.max(bend, b - a);
   }
-  if (bend < L * 0.25) return null;   // 거의 곧다: 펴지 않는다
+  const res = { A, L: L / A, bend: bend / A, field: null };
+  if (bend < L * 0.25) return res;   // 거의 곧다: 펴지 않는다
 
-  // 원래 크기에서: 편 그림 (x, y) ← 원래 그림 (x, srcY(x, y))
-  const inv = 1 / A;
-  const srcY = (x, y) => {
-    const fx = clamp((x * A) / sw - 0.5, 0, S - 1), s0 = Math.floor(fx), s1 = Math.min(S - 1, s0 + 1), t = fx - s0;
-    const ya = y * A;
-    return y + (at(D[s0], ya) * (1 - t) + at(D[s1], ya) * t) * inv;
-  };
-  // 그림자를 편 회색 그림을 원래 크기로 만들고 다시 맞춘다
+  res.field = { S, sw, step, NY, D, at, bg: bgInfo };
+  return res;
+}
+
+/**
+ * 분석 결과대로 그림을 편다. f배로 키우거나 줄인 그림을 바로 만든다(따로 줄이고 펴지 않아 빠르다).
+ * 책 면은 제본 쪽으로 휘어도 세로 방향은 그대로라서, 높이만 옮기면 글줄과 글자가 함께 곧게 선다.
+ * @returns {{cv: HTMLCanvasElement, srcY: (x: number, y: number) => number}}
+ *   srcY: 편 그림의 (x, y)가 f배 한 원래 그림에서 몇 번째 줄(y)이었는지
+ */
+export function render(cv, an, f = 1) {
+  const fd = an.field;
+  const W = Math.max(1, Math.round(cv.width * f)), H = Math.max(1, Math.round(cv.height * f));
   const full = document.createElement("canvas");
   full.width = W; full.height = H;
   const fctx = full.getContext("2d", { willReadFrequently: true });
-  fctx.drawImage(cv, 0, 0);
-  const gray = flatGray(full);
+  fctx.fillStyle = "#fff"; fctx.fillRect(0, 0, W, H);
+  fctx.imageSmoothingQuality = "high";
+  fctx.drawImage(cv, 0, 0, W, H);
+  const d = fctx.getImageData(0, 0, W, H).data;
+  // 그림자 펴기: 분석할 때 잰 종이 밝기를 그대로 키워 쓴다(큰 그림에서 다시 재지 않는다).
+  const r = an.A / f;   // 이 그림 → 분석 그림 배율
+  const { bg2, cs, cw, ch } = fd.bg;
+  const gray = new Float32Array(W * H);
+  const X0 = new Int32Array(W), X1 = new Int32Array(W), TX = new Float32Array(W), row = new Float32Array(cw);
+  for (let x = 0; x < W; x++) { const fx = clamp(((x + 0.5) * r) / cs - 0.5, 0, cw - 1); X0[x] = Math.floor(fx); X1[x] = Math.min(cw - 1, X0[x] + 1); TX[x] = fx - X0[x]; }
+  for (let y = 0; y < H; y++) {
+    const fy = clamp(((y + 0.5) * r) / cs - 0.5, 0, ch - 1), y0 = Math.floor(fy), y1 = Math.min(ch - 1, y0 + 1), ty = fy - y0;
+    for (let c = 0; c < cw; c++) row[c] = Math.max(24, bg2[y0 * cw + c] * (1 - ty) + bg2[y1 * cw + c] * ty);
+    for (let x = 0, i = y * W * 4, j = y * W; x < W; x++, i += 4, j++) {
+      const b = row[X0[x]] * (1 - TX[x]) + row[X1[x]] * TX[x];
+      const v = ((d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) / b) * (255 / 256);
+      gray[j] = v > 255 ? 255 : v;
+    }
+  }
+  const { S, sw, D, at } = fd;
+  // 띠마다 높이별 세로 이동량을 미리 구해 두고 가로로 섞는다(픽셀마다 계산하지 않게).
+  const shift = Array.from({ length: S }, (_, s) => { const a = new Float32Array(H); for (let y = 0; y < H; y++) a[y] = at(D[s], y * r) / r; return a; });
+  const strip = (x) => { const fx = clamp((x * r) / sw - 0.5, 0, S - 1), s0 = Math.floor(fx); return [s0, Math.min(S - 1, s0 + 1), fx - s0]; };
+  const srcY = (x, y) => { const yy = clamp(Math.round(y), 0, H - 1), [s0, s1, t] = strip(x); return y + shift[s0][yy] * (1 - t) + shift[s1][yy] * t; };
   const out = fctx.createImageData(W, H), o = out.data;
-  // 띠 경계마다 높이별 이동량을 미리 계산해 두고 가로로 섞는다(픽셀마다 계산하지 않게).
-  const shiftAt = Array.from({ length: S }, (_, s) => { const r = new Float32Array(H); for (let y = 0; y < H; y++) r[y] = at(D[s], y * A) * inv; return r; });
+  const S0 = new Int32Array(W), S1 = new Int32Array(W), TT = new Float32Array(W);
+  for (let x = 0; x < W; x++) [S0[x], S1[x], TT[x]] = strip(x);
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
-      const fx = clamp((x * A) / sw - 0.5, 0, S - 1), s0 = Math.floor(fx), s1 = Math.min(S - 1, s0 + 1), t = fx - s0;
-      const sy = y + shiftAt[s0][y] * (1 - t) + shiftAt[s1][y] * t;
+      const t = TT[x], sy = y + shift[S0[x]][y] * (1 - t) + shift[S1[x]][y] * t;
       let v = 255;
       if (sy >= 0 && sy <= H - 1) { const y0 = Math.floor(sy), y1 = Math.min(H - 1, y0 + 1), ty = sy - y0; v = gray[y0 * W + x] * (1 - ty) + gray[y1 * W + x] * ty; }
       const k = (y * W + x) * 4;
@@ -210,7 +252,14 @@ export function dewarp(cv) {
     }
   }
   fctx.putImageData(out, 0, 0);
-  return { cv: full, srcY, bend: bend * inv, period: L * inv };
+  return { cv: full, srcY };
+}
+
+/** 예전 방식 그대로 한 번에: 휘었으면 같은 크기로 편 그림, 아니면 null. */
+export function dewarp(cv) {
+  const an = analyze(cv);
+  if (!an.field) return null;
+  return { ...render(cv, an, 1), bend: an.bend, period: an.L };
 }
 
 function fillGaps(row) {

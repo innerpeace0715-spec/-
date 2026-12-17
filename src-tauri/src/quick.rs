@@ -51,6 +51,8 @@ static HELD_AT: AtomicU32 = AtomicU32::new(0);
 static NAV_POS: AtomicI64 = AtomicI64::new(i64::MIN);
 static TX: OnceLock<Mutex<Sender<Msg>>> = OnceLock::new();
 static APP: OnceLock<AppHandle> = OnceLock::new();
+/// 탐색기에서 빠른 열기 키를 누르면 간단 보기(미리보기 창) 대신 메인 편집 창에서 바로 연다.
+const DIRECT_MAIN: bool = true;
 /// 미리보기 창 핸들(키보드 훅에서 "지금 맨 앞이 미리보기 창인가"를 빨리 보려고).
 static PEEK_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
@@ -117,7 +119,8 @@ pub fn start(app: AppHandle, enabled: bool, quick: u32, circle: u32) {
     let _ = TX.set(Mutex::new(tx));
     let _ = APP.set(app.clone());
     // 첫 스페이스에 바로 뜨도록 미리보기 창을 뒤에서 미리 만들어 둔다.
-    if enabled {
+    // 바로 메인 창으로 여는 동안은 미리보기 창을 쓰지 않으므로 만들지 않는다(웹 화면 하나만큼 메모리·CPU를 아낀다).
+    if enabled && !DIRECT_MAIN {
         let app = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1200));
@@ -476,6 +479,11 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                 log(&format!("키 받음: 마우스 움직임={moved} 커서가 목록 위={over}"));
                 let (hovered, selected) = crate::explorer::pick(uia.as_ref(), fg, moved && over, true);
                 match hovered.clone().or_else(|| selected.clone()) {
+                    Some(path) if DIRECT_MAIN => {
+                        // 간단 보기 창 없이 바로 메인(편집) 창에서 연다.
+                        log(&format!("메인 창에서 엽니다 ({}): {path}", if hovered.is_some() { "커서 아래 파일" } else { "고른 파일" }));
+                        crate::show_main(&app, Some(path));
+                    }
                     Some(path) => {
                         log(&format!("미리보기 표시 ({})", if hovered.is_some() { "커서 아래 파일" } else { "고른 파일" }));
                         show(&app, &path);

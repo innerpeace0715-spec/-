@@ -528,7 +528,7 @@ fn save_settings(app: &AppHandle, v: &serde_json::Value) {
 
 fn build_tray(app: &AppHandle, quick_on: bool, auto_on: bool) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "미리보기 열기", true, None::<&str>)?;
-    let quick = CheckMenuItem::with_id(app, "quick", "파일 탐색기에서 빠른 미리보기 사용", true, quick_on, None::<&str>)?;
+    let quick = CheckMenuItem::with_id(app, "quick", "파일 탐색기에서 스페이스로 바로 열기", true, quick_on, None::<&str>)?;
     let auto = CheckMenuItem::with_id(app, "auto", "Windows 시작 시 자동 실행", true, auto_on, None::<&str>)?;
     let logs = MenuItem::with_id(app, "log", "진단 로그 보기", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;

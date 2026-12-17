@@ -23,12 +23,21 @@ function getWorker() {
   })().catch((e) => { workerPromise = null; throw e; }));
 }
 
-/** 글자가 작으면 키우고 너무 크면 줄여, 인식기가 읽기 좋은 크기의 캔버스를 만든다. f = 원본 대비 배율. */
-function fitCanvas(src, { minSide = 1400, maxSide = 3600, enhance = false } = {}) {
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const TARGET_L = 72;   // 인식기에 넘길 그림의 줄 간격(픽셀). 글자 높이로는 대략 30~40픽셀: 이보다 크면 계산만 늘고 더 잘 읽지는 않는다.
+
+/** 인식기에 넘길 배율. 줄 간격을 알면 그것에 맞추고(큰 사진은 줄여 계산을 아낀다), 모르면 크기만 보고 정한다. */
+function scaleFor(src, L, { minSide, maxSide }) {
   const big = Math.max(src.width, src.height);
-  let f = 1;
-  if (big < minSide) f = Math.min(3, minSide / big);
+  let f = L > 0 ? clamp(TARGET_L / L, 0.3, 3) : big < minSide ? Math.min(3, minSide / big) : 1;
   if (big * f > maxSide) f = maxSide / big;
+  const floor = Math.min(big, 1200);   // 아무리 글자가 커도 너무 작게는 줄이지 않는다
+  if (big * f < floor) f = floor / big;
+  return f;
+}
+
+/** f배 한 캔버스를 만든다. enhance면 흑백으로 바꾸고 밝기 범위를 넓힌다. */
+function fitCanvas(src, f, enhance = false) {
   const cv = document.createElement("canvas");
   cv.width = Math.max(1, Math.round(src.width * f)); cv.height = Math.max(1, Math.round(src.height * f));
   const ctx = cv.getContext("2d", { willReadFrequently: enhance });
@@ -52,7 +61,7 @@ function fitCanvas(src, { minSide = 1400, maxSide = 3600, enhance = false } = {}
     }
     ctx.putImageData(img, 0, 0);
   }
-  return { cv, f };
+  return cv;
 }
 
 const isHangul = (c) => /[ㄱ-ㆎ가-힣]/.test(c);
@@ -88,16 +97,6 @@ function tidy(words, ratio = 0.28) {
 
 const pngBytes = (cv) => new Promise((res, rej) => cv.toBlob(async (b) => (b ? res(new Uint8Array(await b.arrayBuffer())) : rej(new Error("그림을 만들지 못했습니다"))), "image/png"));
 
-/** 인식 결과가 얼마나 그럴듯한가: 두 글자 이상 낱말의 글자 수(한글·영문·숫자). 신뢰도가 있으면 곱한다. */
-function score(words) {
-  let t = 0;
-  for (const w of words) {
-    const n = (w.text.match(/[가-힣A-Za-z0-9]/g) ?? []).length;
-    if (n >= 2) t += n * (w.conf != null ? w.conf / 100 : 1);
-  }
-  return t;
-}
-
 async function windowsWords(cv) {
   const r = await T.core.invoke("ocr_image", await pngBytes(cv));
   return r.words.filter((w) => w.t.trim()).map((w) => ({ text: w.t.trim(), x: w.x, y: w.y, w: w.w, h: w.h }));
@@ -113,44 +112,63 @@ async function tessWords(cv) {
   return words;
 }
 
-/** 휘어진 책 사진이면 펴서도 읽어 보고 더 잘 읽힌 쪽을 쓴다. 좌표는 cv 기준. */
-async function readFlat(cv, read, unbend = true, split = true) {
-  if (!unbend) return read(cv);
+/** 편 그림 기준 낱말 상자를 원래 그림 좌표로 되돌린다. 휜 곳의 낱말은 기운 상자(q)도 함께 준다(선택 표시가 글줄을 따라가게). */
+function toSrc(w, srcY, f, x0) {
+  if (!srcY) return { text: w.text, x: w.x / f + x0, y: w.y / f, w: w.w / f, h: w.h / f };
+  const ym = w.y + w.h / 2, ya = srcY(w.x, ym), yb = srcY(w.x + w.w, ym);
+  const a = Math.atan2(yb - ya, w.w), c = Math.cos(a), s = Math.sin(a), len = Math.hypot(w.w, yb - ya);
+  const tx = w.x + (s * w.h) / 2, ty = ya - (c * w.h) / 2;   // 기운 상자의 왼쪽 위
+  const xs = [tx, tx + len * c, tx - w.h * s, tx + len * c - w.h * s], ys = [ty, ty + len * s, ty + w.h * c, ty + len * s + w.h * c];
+  const X0 = Math.min(...xs), X1 = Math.max(...xs), Y0 = Math.min(...ys), Y1 = Math.max(...ys);
+  const out = { text: w.text, x: X0 / f + x0, y: Y0 / f, w: (X1 - X0) / f, h: (Y1 - Y0) / f };
+  if (Math.abs(a) > 0.03) out.q = { x: tx / f + x0, y: ty / f, w: len / f, h: w.h / f, a };
+  return out;
+}
+
+/** 읽을 조각을 정한다: 두 쪽 펼침이면 제본에서 나누고, 조각마다 줄 간격·휜 정도를 잰다(작은 그림으로 빠르게). */
+async function plan(canvas, unbend) {
   let mod = null;
-  try { mod = await import("./dewarp.js"); } catch (e) { console.warn("책 펴기를 불러오지 못했습니다:", e); return read(cv); }
-  // 두 쪽 펼침: 제본에서 나눠 쪽마다 따로 편다(양쪽 글줄 높이가 달라 한 줄로 섞이지 않게).
-  const gx = split ? mod.findGutter(cv) : null;
-  if (gx) {
-    const half = (x0, x1) => { const c = document.createElement("canvas"); c.width = x1 - x0; c.height = cv.height; c.getContext("2d").drawImage(cv, -x0, 0); return c; };
-    const [l, r] = await Promise.all([readFlat(half(0, gx), read, true, false), readFlat(half(gx, cv.width), read, true, false)]);
-    return [...l, ...r.map((w) => ({ ...w, x: w.x + gx }))];
-  }
-  let dw = null;
-  try { dw = mod.dewarp(cv); } catch (e) { console.warn("책 펴기 실패:", e); }
-  if (!dw) return read(cv);
-  const strong = dw.bend > dw.period * 0.7;   // 확실히 휘었다: 편 것만 읽는다
-  const [a, b] = await Promise.all([strong ? null : read(cv), read(dw.cv)]);
-  const back = b.map((w) => {
-    const cx = w.x + w.w / 2, y0 = dw.srcY(cx, w.y), y1 = dw.srcY(cx, w.y + w.h);
-    return { ...w, y: Math.min(y0, y1), h: Math.abs(y1 - y0) };
+  try { mod = await import("./dewarp.js"); } catch (e) { console.warn("책 펴기를 불러오지 못했습니다:", e); }
+  let gx = null;
+  try { gx = unbend && mod ? mod.findGutter(canvas) : null; } catch {}
+  const cuts = gx ? [[0, gx], [gx, canvas.width]] : [[0, canvas.width]];
+  return cuts.map(([x0, x1]) => {
+    let src = canvas;
+    if (x1 - x0 !== canvas.width) { src = document.createElement("canvas"); src.width = x1 - x0; src.height = canvas.height; src.getContext("2d").drawImage(canvas, -x0, 0); }
+    let an = null;
+    try { an = mod?.analyze(src) ?? null; } catch (e) { console.warn("책 펴기 실패:", e); }
+    return { src, x0, an, mod };
   });
-  return !a || score(b) >= score(a) * 0.9 ? back : a;
+}
+
+/** 조각마다 한 번씩만 읽는다(휘었으면 편 그림, 아니면 원래 그림). 줄 정리는 곧은 좌표에서 하고 마지막에 원래 좌표로 되돌린다. */
+async function readParts(parts, read, { minSide, maxSide, enhance, ratio, unbend }) {
+  const words = [], text = [];
+  for (const { src, x0, an, mod } of parts) {
+    const f = scaleFor(src, an?.L ?? 0, { minSide, maxSide });
+    let cv = null, srcY = null;
+    if (unbend && an?.field) try { ({ cv, srcY } = mod.render(src, an, f)); } catch (e) { console.warn("책 펴기 실패:", e); }
+    cv ??= fitCanvas(src, f, enhance);
+    const t = tidy(await read(cv), ratio);
+    words.push(...t.words.map((w) => toSrc(w, srcY, f, x0)));
+    if (t.text) text.push(t.text);
+  }
+  return { words, text: text.join("\n") };
 }
 
 /**
  * 캔버스의 글자를 읽는다.
- * @returns {Promise<{text: string, words: {text: string, x: number, y: number, w: number, h: number}[], engine: string}>} 좌표는 넘겨받은 캔버스의 픽셀
+ * @returns {Promise<{text: string, words: {text: string, x: number, y: number, w: number, h: number, q?: {x: number, y: number, w: number, h: number, a: number}}[], engine: string}>}
+ *   좌표는 넘겨받은 캔버스의 픽셀. q는 휜 글줄에서 기운 낱말 상자(왼쪽 위 꼭짓점, 길이, 높이, 기울기 라디안).
  */
 export async function recognize(canvas, { unbend = true } = {}) {
-  const scaleBack = (words, f) => words.map((w) => ({ text: w.text, x: w.x / f, y: w.y / f, w: w.w / f, h: w.h / f }));
+  const parts = await plan(canvas, unbend);
   if (T) {
     try {
-      const { cv, f } = fitCanvas(canvas, { maxSide: 6000 });
-      return { ...tidy(scaleBack(await readFlat(cv, windowsWords, unbend), f), 0.1), engine: "windows" };
+      return { ...(await readParts(parts, windowsWords, { minSide: 1400, maxSide: 4000, ratio: 0.1, unbend })), engine: "windows" };
     } catch (e) {
       console.warn("Windows 글자 인식을 쓸 수 없어 내장 인식기로 읽습니다:", e);
     }
   }
-  const { cv, f } = fitCanvas(canvas, { enhance: true });
-  return { ...tidy(scaleBack(await readFlat(cv, tessWords, unbend), f)), engine: "tesseract" };
+  return { ...(await readParts(parts, tessWords, { minSide: 1400, maxSide: 3600, enhance: true, ratio: 0.28, unbend })), engine: "tesseract" };
 }
