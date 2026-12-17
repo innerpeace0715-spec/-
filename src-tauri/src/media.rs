@@ -195,6 +195,28 @@ pub fn cancel(name: &str) {
     });
 }
 
+/// 만들어지는 변환본을 조금 읽는다(화면이 MediaSource로 흘려 넣는다). 변환본 폴더의 파일만 읽는다.
+pub fn read(path: &str, start: u64, len: u64) -> Result<Vec<u8>, String> {
+    use std::io::{Read as _, Seek as _};
+    let dir = std::env::temp_dir().join("miribogi-media");
+    let p = std::path::Path::new(path);
+    let ok_dir = p.parent().and_then(|d| d.canonicalize().ok()) == dir.canonicalize().ok();
+    if !ok_dir || p.file_name().is_none() {
+        return Err("변환본만 읽을 수 있습니다".into());
+    }
+    let mut f = std::fs::File::open(p).map_err(|e| e.to_string())?;
+    let total = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if start >= total {
+        return Ok(Vec::new());
+    }
+    let n = len.min(total - start).min(8 * 1024 * 1024) as usize;
+    let mut buf = vec![0u8; n];
+    f.seek(std::io::SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+    let got = f.read(&mut buf).map_err(|e| e.to_string())?;
+    buf.truncate(got);
+    Ok(buf)
+}
+
 /// 앱이 뜰 때 해독기를 한 번 실행해 둔다(Windows가 처음 실행하는 프로그램을 검사하느라 첫 변환이 늦어지지 않게).
 pub fn warm(ffmpeg: Option<PathBuf>) {
     let Some(exe) = ffmpeg.filter(|p| p.is_file()) else { return };

@@ -188,6 +188,7 @@ async function confirmDiscard() {
 
 function setDirty(v) {
   S.dirty = v;
+  if (T && !PEEK) T.core.invoke("set_dirty", { on: !!v }).catch(() => {});
   const title = S.name ? `${v ? "● " : ""}${S.name} - 미리보기` : "미리보기";
   document.title = title;
   T?.window.getCurrentWindow().setTitle(title).catch(() => {});
@@ -788,8 +789,8 @@ function openMedia(src, name, path, audio = false, info = null, isUrl = false) {
     async () => T.core.convertFileSrc(path, "media"),
     async () => T.core.convertFileSrc(path),
     async () => {
-      if ((info?.size ?? 0) > 512 * MB) throw new Error("big");
-      const bytes = await readPath(path, 512 * MB);
+      if ((info?.size ?? 0) > 256 * MB) throw new Error("big");   // 너무 큰 파일을 통째로 읽으면 화면이 멈출 수 있다
+      const bytes = await readPath(path, 256 * MB);
       return URL.createObjectURL(new Blob([bytes], { type: { mp3: "audio/mpeg", m4a: "audio/mp4", mp4: "video/mp4", webm: "video/webm" }[extOf(name)] ?? "" }));
     },
   ];
@@ -899,7 +900,7 @@ async function playConverted(path, audio, seq, errs, fail, setSrc) {
   if (job.state === "done") { me.name = ""; $("toast").hidden = true; return playFile(job.file); }
   say();
   // 조각 mp4를 MediaSource로 흘려 넣는다. 안 되면(gen이 바뀌거나 오류) 다 만들어질 때까지 기다렸다가 완성본을 튼다.
-  let gen = job.gen, have = 0, sb = null, ms = null, head = new Uint8Array(0), dropped = false, streaming = job.stream && !!window.MediaSource, started = false;
+  let fails = 0, gen = job.gen, have = 0, sb = null, ms = null, head = new Uint8Array(0), dropped = false, streaming = job.stream && !!window.MediaSource, started = false;
   const giveUpStream = () => {
     if (!streaming) return;
     streaming = false;
@@ -959,14 +960,19 @@ async function playConverted(path, audio, seq, errs, fail, setSrc) {
     if (streaming && st.size > have) {
       // 새로 생긴 부분을 4MB씩 읽어 넣는다(파일이 이름을 바꿨으면 완성본에서).
       try {
-        const r = await fetch(T.core.convertFileSrc(st.file, "media"), { headers: { Range: `bytes=${have}-${st.size - 1}` } });
-        if (!r.ok) throw new Error("read " + r.status);
-        const buf = new Uint8Array(await r.arrayBuffer());
+        // 앱 통로(IPC)로 바이트를 그대로 받는다(웹 fetch는 CSP·다른 출처 제한에 막힌다).
+        const raw = await T.core.invoke("media_read", { path: st.file, start: have, len: Math.min(st.size - have, 4 * MB) });
+        const buf = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
         if (!mine()) return;
-        if (st.gen === gen) { have += buf.length; await feed(buf); }
-      } catch (e) { errs.push(String(e?.message ?? e)); await sleep(150); }
+        if (st.gen === gen) { have += buf.length; fails = 0; if (buf.length) await feed(buf); }
+        if (!buf.length) await sleep(60);
+      } catch (e) {
+        // 계속 못 읽으면 흘려 넣기를 그만두고, 다 만들어진 뒤 완성본을 튼다.
+        if (errs.length < 20) errs.push(String(e?.message ?? e));
+        if (++fails >= 5) giveUpStream(); else await sleep(150);
+      }
       if (!mine()) return;
-      if (have < st.size) continue;
+      if (streaming && have < st.size) continue;
     }
     if (st.state === "done" && (!streaming || have >= st.size)) {
       me.name = "";   // 다 만들어졌으니 취소할 것 없음
@@ -1597,6 +1603,7 @@ pagesEl.addEventListener("pointerleave", clearEraserMark);
 // 글자 입력 상자
 let editor = null;
 function openEditor(p, annot, pos) {
+  if (T && !PEEK) T.core.invoke("set_dirty", { on: true }).catch(() => {});   // 글 상자가 열려 있으면 닫을 때 물어보게
   const c = S.cfg.text;
   const size = annot?.size ?? (10 + c.width * 1.5) / BASE;
   const color = annot?.color ?? c.color;
@@ -1625,6 +1632,7 @@ function closeEditor(save) {
   if (!editor) return;
   const { p, annot, ta, x, y, size, color } = editor;
   editor = null; p.editing = null;
+  queueMicrotask(() => { if (T && !PEEK) T.core.invoke("set_dirty", { on: !!S.dirty }).catch(() => {}); });
   const text = ta.value.replace(/\s+$/, "");
   ta.remove();
   if (save && text !== (annot?.text ?? "")) {
@@ -2578,15 +2586,18 @@ if (T) {
       document.body.classList.toggle("dragging", t === "enter" || t === "over");
       if (t === "drop" && ev.payload.paths?.[0]) openPath(ev.payload.paths[0]);
     });
-    win.onCloseRequested(async (ev) => {
-      // 닫아도 창을 없애지 않고 숨긴다: 다음에 열 때 창을 새로 만드느라 늦어지지 않게.
-      ev.preventDefault();
-      closeEditor(true);
+    // 창 닫기는 Rust가 처리한다(화면이 멈춰도 닫히게): 편집이 없으면 바로 숨기고 알려 주고, 있으면 물어보라고 한다.
+    const cleanup = () => {
       T.core.invoke("hotkeys_pause", { on: false }).catch(() => {});
-      if (!(await confirmDiscard())) return;
       if (isFull) setFull(false);
       openSeq++; resetDoc(null, "", null); $("info").hidden = true; document.body.classList.remove("info"); showRecent();
-      win.hide().catch(() => win.destroy());
+    };
+    T.event.listen("main-hidden", () => { try { closeEditor(false); cleanup(); } catch {} });
+    T.event.listen("close-ask", async () => {
+      closeEditor(true);
+      if (!(await confirmDiscard())) return;
+      await T.core.invoke("main_hide").catch(() => win.destroy());
+      try { cleanup(); } catch {}
     });
     // 열 파일 받기: 숨어 있던 창이면 파일을 그린 뒤에 띄운다(시작 화면이 먼저 비치지 않게).
     const takePending = async () => {

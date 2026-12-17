@@ -159,6 +159,27 @@ fn archive_unpack(path: String) -> Result<String, String> {
     archive::unpack(&path)
 }
 
+/// 만들어지는 변환본 읽기(바이트 그대로 돌려준다: 웹 화면의 fetch 제한·CSP와 상관없다).
+#[tauri::command(async)]
+fn media_read(path: String, start: u64, len: u64) -> Result<tauri::ipc::Response, String> {
+    media::read(&path, start, len).map(tauri::ipc::Response::new)
+}
+
+/// 화면에 저장하지 않은 편집이 있는가(창을 닫을 때 Rust가 직접 판단한다).
+static DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[tauri::command]
+fn set_dirty(on: bool) {
+    DIRTY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+/// 저장 확인을 마친 화면이 창을 숨겨 달라고 한다.
+#[tauri::command]
+fn main_hide(window: tauri::WebviewWindow) {
+    SHOW_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _ = window.hide();
+}
+/// 숨은 창을 "그린 뒤 띄우기"의 예비 타이머가 늦게 창을 다시 띄우지 않게 하는 번호.
+static SHOW_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[tauri::command]
 fn media_job(name: String) -> media::JobInfo {
     media::job(&name)
@@ -356,8 +377,12 @@ pub fn show_main(app: &AppHandle, path: Option<String>) {
         // 숨어 있던 창에 파일을 연다: 시작 화면이 잠깐 보이지 않게, 화면 쪽이 파일을 그린 뒤 main_show로 띄운다.
         // 혹시 소식이 없으면 잠시 뒤 그냥 띄운다.
         let app2 = app.clone();
+        let gen = SHOW_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(2500));
+            if SHOW_GEN.load(std::sync::atomic::Ordering::Relaxed) != gen {
+                return; // 그새 화면이 띄웠거나 사용자가 닫았다
+            }
             if let Some(w) = app2.get_webview_window("main") {
                 if !w.is_visible().unwrap_or(true) {
                     let _ = w.show();
@@ -383,6 +408,7 @@ fn build_main(app: &AppHandle) -> Option<tauri::WebviewWindow> {
 /// 화면 쪽이 파일을 다 그렸다: 메인 창을 띄운다.
 #[tauri::command]
 fn main_show(window: tauri::WebviewWindow) {
+    SHOW_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
@@ -548,6 +574,22 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             show_main(app, file_arg(argv));
         }))
+        // 메인 창 닫기: 화면(JS)이 멈춰 있어도 닫히도록 Rust가 직접 숨긴다. 저장 안 한 편집이 있으면 화면에 물어본다.
+        .on_window_event(|w, ev| {
+            if w.label() != "main" {
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
+                api.prevent_close();
+                if DIRTY.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = w.emit("close-ask", ());
+                } else {
+                    SHOW_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let _ = w.hide();
+                    let _ = w.emit("main-hidden", ());
+                }
+            }
+        })
         .register_asynchronous_uri_scheme_protocol("media", |_ctx, request, responder| {
             std::thread::spawn(move || responder.respond(media_response(&request)));
         })
@@ -559,7 +601,7 @@ fn main() {
         ))
         .invoke_handler(tauri::generate_handler![
             read_file, read_head, file_info, write_file, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
-            peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, archive_open, archive_unpack, copy_file, main_show, media_log, save_dir
+            peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, archive_open, archive_unpack, copy_file, main_show, main_hide, set_dirty, media_read, media_log, save_dir
         ])
         .setup(|app| {
             let handle = app.handle().clone();
