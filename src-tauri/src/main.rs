@@ -176,6 +176,7 @@ fn set_dirty(on: bool) {
 fn main_hide(window: tauri::WebviewWindow) {
     SHOW_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _ = window.hide();
+    wv_sleep_later(window.app_handle(), "main", || false);
 }
 /// 숨은 창을 "그린 뒤 띄우기"의 예비 타이머가 늦게 창을 다시 띄우지 않게 하는 번호.
 static SHOW_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -344,6 +345,44 @@ fn file_arg<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
     args.into_iter().skip(1).find(|a| !a.starts_with("--"))
 }
 
+/// 창을 숨기면 그 안의 웹 화면도 "안 보임"으로 바꿔 그리기·애니메이션·타이머를 멈춘다(숨은 창의 CPU 사용을 없앤다).
+/// 다시 보일 때 번호를 올려, 늦게 도착한 "재우기"가 막 깨운 화면을 다시 재우지 않게 한다.
+static WV_GEN: [std::sync::atomic::AtomicU64; 2] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+fn wv_gen(label: &str) -> &'static std::sync::atomic::AtomicU64 {
+    &WV_GEN[(label != "main") as usize]
+}
+pub fn wv_visible(w: &tauri::WebviewWindow, on: bool) {
+    if on {
+        wv_gen(w.label()).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    #[cfg(windows)]
+    let _ = w.with_webview(move |pw| unsafe {
+        let _ = pw.controller().SetIsVisible(on);
+    });
+    #[cfg(not(windows))]
+    let _ = (w, on);
+}
+/// 숨긴 직후 화면이 정리할 시간을 조금 준 뒤 재운다. 그새 다시 보였거나 busy()면 그대로 둔다.
+pub fn wv_sleep_later(app: &AppHandle, label: &'static str, busy: impl Fn() -> bool + Send + 'static) {
+    let app = app.clone();
+    let gen = wv_gen(label).load(std::sync::atomic::Ordering::SeqCst);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        if busy() || wv_gen(label).load(std::sync::atomic::Ordering::SeqCst) != gen {
+            return;
+        }
+        if let Some(w) = app.get_webview_window(label) {
+            #[cfg(windows)]
+            if let Ok(h) = w.hwnd() {
+                if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(windows::Win32::Foundation::HWND(h.0 as _)).as_bool() } {
+                    return;
+                }
+            }
+            wv_visible(&w, false);
+        }
+    });
+}
+
 /// 뷰어 창을 앞으로 가져오고(없으면 만들고) path가 있으면 그 파일을 연다.
 /// 창 만들기는 이벤트 처리기 안에서 하면 멈출 수 있어 별도 스레드에서 한다.
 pub fn show_main(app: &AppHandle, path: Option<String>) {
@@ -359,6 +398,7 @@ pub fn show_main(app: &AppHandle, path: Option<String>) {
         }
         let w = match app.get_webview_window("main") {
             Some(w) => {
+                wv_visible(&w, true);
                 let _ = w.emit("open-file", ());
                 w
             }
@@ -385,6 +425,7 @@ pub fn show_main(app: &AppHandle, path: Option<String>) {
             }
             if let Some(w) = app2.get_webview_window("main") {
                 if !w.is_visible().unwrap_or(true) {
+                    wv_visible(&w, true);
                     let _ = w.show();
                     let _ = w.set_focus();
                 }
@@ -409,6 +450,7 @@ fn build_main(app: &AppHandle) -> Option<tauri::WebviewWindow> {
 #[tauri::command]
 fn main_show(window: tauri::WebviewWindow) {
     SHOW_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    wv_visible(&window, true);
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
@@ -482,6 +524,7 @@ fn build_tray(app: &AppHandle, quick_on: bool, auto_on: bool) -> tauri::Result<(
             // 뷰어 창이 떠 있으면 저장하지 않은 표시가 있는지 화면 쪽에서 확인하고 끝낸다.
             "quit" => match app.get_webview_window("main") {
                 Some(w) => {
+                    wv_visible(&w, true);
                     let _ = w.show();
                     let _ = w.emit("quit-request", ());
                 }
@@ -587,6 +630,7 @@ fn main() {
                     SHOW_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let _ = w.hide();
                     let _ = w.emit("main-hidden", ());
+                    wv_sleep_later(w.app_handle(), "main", || false);
                 }
             }
         })
@@ -641,8 +685,10 @@ fn main() {
                 let h = handle.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(4));
-                    if h.get_webview_window("main").is_none() {
-                        let _ = build_main(&h);
+                    if h.get_webview_window("main").is_none() && build_main(&h).is_some() {
+                        // 다 불러온 뒤 재워 둔다(열 때 show_main이 깨운다).
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        wv_sleep_later(&h, "main", || false);
                     }
                 });
             }

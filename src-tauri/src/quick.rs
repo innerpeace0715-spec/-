@@ -100,7 +100,10 @@ pub fn start(app: AppHandle, enabled: bool, quick: u32, circle: u32) {
         let app = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1200));
-            let _ = peek_window(&app);
+            if peek_window(&app).is_some() {
+                std::thread::sleep(Duration::from_secs(3));
+                crate::wv_sleep_later(&app, "peek", || VISIBLE.load(Ordering::SeqCst));
+            }
         });
     }
     std::thread::spawn(move || worker(app, rx));
@@ -333,6 +336,22 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                         return LRESULT(1);
                     }
                 }
+                // 미리보기가 떠 있을 때 Ctrl+W(Ctrl+F4)는 탐색기가 아니라 미리보기를 닫는다.
+                if VISIBLE.load(Ordering::Relaxed) && (key == 0x57 | (1 << 16) || key == 0x73 | (1 << 16)) {
+                    match explorer_ready(false) {
+                        Ready::Yes(_) => {
+                            hold();
+                            send(Msg::Close);
+                            return LRESULT(1);
+                        }
+                        Ready::Maybe(fg) => {
+                            hold();
+                            send(Msg::Maybe(fg.0 as isize, vk, true));
+                            return LRESULT(1);
+                        }
+                        Ready::No => {}
+                    }
+                }
                 if ENABLED.load(Ordering::Relaxed) {
                     let esc = VISIBLE.load(Ordering::Relaxed) && key == VK_ESCAPE.0 as u32;
                     if key == QUICK_KEY.load(Ordering::Relaxed) || esc {
@@ -380,7 +399,7 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
     loop {
         // 미리보기가 떠 있는 동안에는 탐색기 선택이 바뀌었는지(마우스로 다른 파일을 고른 경우) 주기적으로 본다.
         let msg = if VISIBLE.load(Ordering::SeqCst) {
-            match rx.recv_timeout(Duration::from_millis(300)) {
+            match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(m) => m,
                 Err(RecvTimeoutError::Timeout) => Msg::Refresh,
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -608,6 +627,8 @@ fn show(app: &AppHandle, path: &str) {
         return;
     };
     // 이미 떠 있던 창에는 바로 알리고, 방금 만든 창은 화면 쪽이 준비되면 peek_path로 가져간다.
+
+    crate::wv_visible(&win, true);
     if existed {
         let _ = win.emit("peek-open", path);
     }
@@ -638,5 +659,6 @@ pub fn hide(app: &AppHandle) {
             }
         }
         let _ = w.emit("peek-clear", ());
+        crate::wv_sleep_later(app, "peek", || VISIBLE.load(Ordering::SeqCst));
     }
 }

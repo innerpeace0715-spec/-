@@ -56,16 +56,15 @@ body {
   background: var(--base); color: var(--text);
   font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", "Pretendard", "Malgun Gothic", "맑은 고딕", system-ui, sans-serif;
 }
-/* 배경의 빛: 아주 천천히 흐른다 */
+/* 배경의 빛: 움직이지 않는다(계속 움직이면 창 전체와 유리 흐림을 쉬지 않고 다시 그려 CPU를 쓴다) */
 body::before {
   content: ""; position: absolute; inset: -20%; z-index: 0; pointer-events: none;
   background:
     radial-gradient(38% 42% at 22% 26%, var(--glow1), transparent 70%),
     radial-gradient(34% 40% at 80% 22%, var(--glow2), transparent 70%),
     radial-gradient(42% 46% at 62% 84%, var(--glow3), transparent 70%);
-  animation: drift 42s ease-in-out infinite alternate;
+  transform: scale(1.03);
 }
-@keyframes drift { from { transform: translate3d(-2%, -1.5%, 0) scale(1); } to { transform: translate3d(2%, 2%, 0) scale(1.06); } }
 [hidden] { display: none !important; }
 
 #bar, #side, #find, #region, #toast, #backArc, #downMenu, #drop, #recentList button, dialog, #info .card, #audioCard {
