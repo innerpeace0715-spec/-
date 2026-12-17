@@ -331,11 +331,12 @@ body.full #pFull .off { display: inline; }
 #media.audio #pOsd { top: 38%; }
 body[data-kind="html"] #viewer, body[data-kind="media"] #viewer,
 body[data-kind="html"] #side, body[data-kind="media"] #side { display: none; }
-body[data-kind="media"] #markup, body.peek #markup,
-body[data-kind="html"] #btnSide, body[data-kind="media"] #btnSide,
-body[data-kind="html"] #btnSave, body[data-kind="media"] #btnSave, body.peek #btnSave, body.peek #btnKeys,
-body[data-kind="media"] #btnFind, body[data-kind="media"] #btnPrint,
-body[data-kind="media"] #zoomSeg { visibility: hidden; }
+body.peek #markup,
+body[data-kind="html"] #btnSide,
+body[data-kind="html"] #btnSave, body.peek #btnSave, body.peek #btnKeys { visibility: hidden; }
+/* 동영상·소리: 문서용 단추(펜·찾기·인쇄·확대·축소판·저장)는 자리째 뺀다 */
+body[data-kind="media"] #markup, body[data-kind="media"] #btnSide, body[data-kind="media"] #btnSave,
+body[data-kind="media"] #btnFind, body[data-kind="media"] #btnPrint, body[data-kind="media"] #zoomSeg { display: none; }
 body.empty #markup, body.empty #btnSave, body.empty #btnFind, body.empty #btnSide,
 body.empty #zoomSeg, body.empty #btnPrint, body.empty #btnDown { visibility: hidden; }
 body:not(.peek) #btnEdit, body.peek #btnOpen, body.peek.empty:not(.info) #btnEdit { display: none; }
@@ -464,6 +465,7 @@ body.opening #start { visibility: hidden; }
 #downMenu button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 8px 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 #downMenu button small { color: var(--text2); font-size: 11.5px; }
 #downMenu button:hover, #downMenu button:focus-visible { background: var(--chip); outline: none; }
+#downMenu hr { margin: 4px 8px; border: 0; border-top: 1px solid var(--edge); }
 #downMenu .empty { padding: 8px 12px; color: var(--text2); font-size: 13px; }
 /* 압축 파일 안의 파일을 볼 때: 목록으로 돌아가기 */
 #backArc { position: fixed; left: 18px; bottom: 24px; z-index: 70; height: 36px; padding: 0 16px 0 12px; border-radius: 18px; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; display: flex; align-items: center; gap: 6px; max-width: 46vw; }

@@ -101,8 +101,7 @@ pub fn start(app: AppHandle, enabled: bool, quick: u32, circle: u32) {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1200));
             if peek_window(&app).is_some() {
-                std::thread::sleep(Duration::from_secs(3));
-                crate::wv_sleep_later(&app, "peek", || VISIBLE.load(Ordering::SeqCst));
+                crate::wv_sleep_later(&app, "peek", 3600, || VISIBLE.load(Ordering::SeqCst));
             }
         });
     }
@@ -337,20 +336,11 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     }
                 }
                 // 미리보기가 떠 있을 때 Ctrl+W(Ctrl+F4)는 탐색기가 아니라 미리보기를 닫는다.
-                if VISIBLE.load(Ordering::Relaxed) && (key == 0x57 | (1 << 16) || key == 0x73 | (1 << 16)) {
-                    match explorer_ready(false) {
-                        Ready::Yes(_) => {
-                            hold();
-                            send(Msg::Close);
-                            return LRESULT(1);
-                        }
-                        Ready::Maybe(fg) => {
-                            hold();
-                            send(Msg::Maybe(fg.0 as isize, vk, true));
-                            return LRESULT(1);
-                        }
-                        Ready::No => {}
-                    }
+                // 글자 입력이 아니므로 입력 칸·이름 바꾸기 중이어도 탐색기 창 위라면 늘 미리보기를 닫는다.
+                if VISIBLE.load(Ordering::Relaxed) && (key == 0x57 | (1 << 16) || key == 0x73 | (1 << 16)) && is_explorer(GetForegroundWindow()) {
+                    hold();
+                    send(Msg::Close);
+                    return LRESULT(1);
                 }
                 if ENABLED.load(Ordering::Relaxed) {
                     let esc = VISIBLE.load(Ordering::Relaxed) && key == VK_ESCAPE.0 as u32;
@@ -628,19 +618,26 @@ fn show(app: &AppHandle, path: &str) {
     };
     // 이미 떠 있던 창에는 바로 알리고, 방금 만든 창은 화면 쪽이 준비되면 peek_path로 가져간다.
 
-    crate::wv_visible(&win, true);
+    crate::wv_wake_gen("peek");
     if existed {
         let _ = win.emit("peek-open", path);
     }
     // 탐색기의 초점을 뺏지 않고 보여 준다(방향키로 계속 다른 파일을 고를 수 있게).
-    if let Ok(h) = win.hwnd() {
-        let hwnd = HWND(h.0 as _);
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    // 웹 화면 깨우기와 창 띄우기를 창 스레드에서 차례로 해 빈 화면이 한 번 비치지 않게 한다.
+    match win.hwnd() {
+        Ok(h) => {
+            let hwnd = h.0 as isize;
+            let _ = win.with_webview(move |pw| unsafe {
+                let _ = pw.controller().SetIsVisible(true);
+                let hwnd = HWND(hwnd as _);
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            });
         }
-    } else {
-        let _ = win.show();
+        Err(_) => {
+            crate::wv_visible(&win, true);
+            let _ = win.show();
+        }
     }
     VISIBLE.store(true, Ordering::SeqCst);
 }
@@ -659,6 +656,6 @@ pub fn hide(app: &AppHandle) {
             }
         }
         let _ = w.emit("peek-clear", ());
-        crate::wv_sleep_later(app, "peek", || VISIBLE.load(Ordering::SeqCst));
+        crate::wv_sleep_later(app, "peek", 600, || VISIBLE.load(Ordering::SeqCst));
     }
 }

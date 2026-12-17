@@ -131,6 +131,36 @@ fn media_start(app: AppHandle, path: String, audio: bool) -> Result<media::JobIn
     media::start(&path, audio, ffmpeg)
 }
 
+/// 빠른 미리보기에서 보던 동영상 위치(메인 창에서 열 때 이어서 튼다): (경로, 초, 재생 중, 기록 시각)
+static RESUME: Mutex<Option<(String, f64, bool, std::time::Instant)>> = Mutex::new(None);
+#[tauri::command]
+fn resume_set(path: String, t: f64, playing: bool) {
+    if t.is_finite() && t >= 0.0 {
+        *RESUME.lock().unwrap() = Some((path, t, playing, std::time::Instant::now()));
+    }
+}
+/// 같은 파일을 1분 안에 보던 기록이 있으면 (초, 재생 중)을 준다.
+#[tauri::command]
+fn resume_get(path: String) -> Option<(f64, bool)> {
+    match &*RESUME.lock().unwrap() {
+        Some((p, t, playing, at)) if p.eq_ignore_ascii_case(&path) && at.elapsed() < std::time::Duration::from_secs(60) => Some((*t, *playing)),
+        _ => None,
+    }
+}
+#[tauri::command]
+fn resume_clear() {
+    *RESUME.lock().unwrap() = None;
+}
+/// 동영상의 한 장면(t초)을 PNG로 저장한다(앱에 든 FFmpeg로: 화면이 못 푸는 HEVC도 된다). 뷰어 창만.
+#[tauri::command(async)]
+fn media_frame(app: AppHandle, window: tauri::WebviewWindow, path: String, t: f64, to: String) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("이 창에서는 저장할 수 없습니다".into());
+    }
+    let ffmpeg = app.path().resource_dir().map_err(|e| e.to_string())?.join("bin").join("ffmpeg.exe");
+    media::frame(&ffmpeg, &path, t, &to)
+}
+
 /// 압축 파일을 임시 폴더에 풀고(같은 파일이면 다시 풀지 않는다) 안의 파일 목록을 준다.
 #[tauri::command(async)]
 fn archive_open(path: String) -> Result<archive::Listing, String> {
@@ -176,7 +206,7 @@ fn set_dirty(on: bool) {
 fn main_hide(window: tauri::WebviewWindow) {
     SHOW_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _ = window.hide();
-    wv_sleep_later(window.app_handle(), "main", || false);
+    wv_sleep_later(window.app_handle(), "main", 600, || false);
 }
 /// 숨은 창을 "그린 뒤 띄우기"의 예비 타이머가 늦게 창을 다시 띄우지 않게 하는 번호.
 static SHOW_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -362,24 +392,36 @@ pub fn wv_visible(w: &tauri::WebviewWindow, on: bool) {
     #[cfg(not(windows))]
     let _ = (w, on);
 }
-/// 숨긴 직후 화면이 정리할 시간을 조금 준 뒤 재운다. 그새 다시 보였거나 busy()면 그대로 둔다.
-pub fn wv_sleep_later(app: &AppHandle, label: &'static str, busy: impl Fn() -> bool + Send + 'static) {
+/// 다시 보이게 될 창임을 알린다(늦게 도착한 "재우기"를 무효로 만든다).
+pub fn wv_wake_gen(label: &str) {
+    wv_gen(label).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+/// 숨긴 뒤 delay_ms 기다렸다가 재운다. 그새 다시 보였거나 busy()면 그대로 둔다.
+/// 마지막 확인은 창 스레드(재우는 바로 그 자리)에서 해서, 막 깨운 창을 재우는 경합이 없다.
+pub fn wv_sleep_later(app: &AppHandle, label: &'static str, delay_ms: u64, busy: impl Fn() -> bool + Send + 'static) {
     let app = app.clone();
     let gen = wv_gen(label).load(std::sync::atomic::Ordering::SeqCst);
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(600));
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         if busy() || wv_gen(label).load(std::sync::atomic::Ordering::SeqCst) != gen {
             return;
         }
-        if let Some(w) = app.get_webview_window(label) {
-            #[cfg(windows)]
-            if let Ok(h) = w.hwnd() {
-                if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(windows::Win32::Foundation::HWND(h.0 as _)).as_bool() } {
+        let Some(w) = app.get_webview_window(label) else { return };
+        #[cfg(windows)]
+        {
+            let hwnd = w.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+            let _ = w.with_webview(move |pw| unsafe {
+                if wv_gen(label).load(std::sync::atomic::Ordering::SeqCst) != gen {
                     return;
                 }
-            }
-            wv_visible(&w, false);
+                if hwnd != 0 && windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(windows::Win32::Foundation::HWND(hwnd as _)).as_bool() {
+                    return;
+                }
+                let _ = pw.controller().SetIsVisible(false);
+            });
         }
+        #[cfg(not(windows))]
+        let _ = w;
     });
 }
 
@@ -630,7 +672,7 @@ fn main() {
                     SHOW_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let _ = w.hide();
                     let _ = w.emit("main-hidden", ());
-                    wv_sleep_later(w.app_handle(), "main", || false);
+                    wv_sleep_later(w.app_handle(), "main", 600, || false);
                 }
             }
         })
@@ -644,7 +686,7 @@ fn main() {
             Some(vec!["--hidden"]),
         ))
         .invoke_handler(tauri::generate_handler![
-            read_file, read_head, file_info, write_file, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
+            read_file, read_head, file_info, write_file, resume_set, resume_get, resume_clear, media_frame, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
             peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, archive_open, archive_unpack, copy_file, main_show, main_hide, set_dirty, media_read, media_log, save_dir
         ])
         .setup(|app| {
@@ -686,9 +728,8 @@ fn main() {
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(4));
                     if h.get_webview_window("main").is_none() && build_main(&h).is_some() {
-                        // 다 불러온 뒤 재워 둔다(열 때 show_main이 깨운다).
-                        std::thread::sleep(std::time::Duration::from_secs(3));
-                        wv_sleep_later(&h, "main", || false);
+                        // 다 불러온 뒤 재워 둔다(열 때 show_main이 깨운다). 번호는 지금 잡아, 그새 파일을 열면 재우지 않는다.
+                        wv_sleep_later(&h, "main", 3600, || false);
                     }
                 });
             }

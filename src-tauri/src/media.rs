@@ -181,18 +181,58 @@ pub fn job(name: &str) -> JobInfo {
 }
 
 /// 화면이 다른 파일로 넘어갔다: 아무도 안 보면 변환을 멈춘다(앱이 띄운 ffmpeg만 끈다).
+/// 바로 끄지 않고 3초 기다린다: 빠른 미리보기에서 메인 창으로 넘어갈 때 메인 창이 같은 변환을 이어받게.
 pub fn cancel(name: &str) {
-    with_jobs(|jobs| {
-        if let Some(j) = jobs.get_mut(name) {
+    let last = with_jobs(|jobs| match jobs.get_mut(name) {
+        Some(j) => {
             j.users = j.users.saturating_sub(1);
-            if j.users == 0 && j.info.state == "run" {
-                j.cancel = true;
-                if let Some(c) = j.child.as_mut() {
-                    let _ = c.kill();
+            j.users == 0 && j.info.state == "run"
+        }
+        None => false,
+    });
+    if !last {
+        return;
+    }
+    let name = name.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        with_jobs(|jobs| {
+            if let Some(j) = jobs.get_mut(&name) {
+                if j.users == 0 && j.info.state == "run" {
+                    j.cancel = true;
+                    if let Some(c) = j.child.as_mut() {
+                        let _ = c.kill();
+                    }
                 }
             }
-        }
+        });
     });
+}
+
+/// 동영상의 t초 장면 하나를 그림(PNG)으로 뽑는다.
+pub fn frame(exe: &Path, src: &str, t: f64, dst: &str) -> Result<(), String> {
+    if !exe.is_file() {
+        return Err("해독기(FFmpeg)가 없습니다".into());
+    }
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-ss"])
+        .arg(format!("{:.3}", t.max(0.0)))
+        .arg("-i")
+        .arg(src)
+        .args(["-frames:v", "1", "-update", "1", "-f", "image2", "-c:v", "png"])
+        .arg(dst);
+    cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if out.status.success() && std::fs::metadata(dst).map(|m| m.len() > 0).unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("장면을 뽑지 못했습니다").to_string())
+    }
 }
 
 /// 만들어지는 변환본을 조금 읽는다(화면이 MediaSource로 흘려 넣는다). 변환본 폴더의 파일만 읽는다.

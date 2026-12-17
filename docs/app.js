@@ -444,10 +444,9 @@ async function downloadFile(from, name = from ? baseName(from) : "") {
     toast(`‘${baseName(to)}’에 내려받았습니다.`, 3200);
   } catch (e) { toast(`내려받을 수 없습니다. (${e?.message ?? e})`, 5000); }
 }
-/** 내려받기 메뉴: 지금 보는 것에 맞는 항목만 보여 준다. */
-function showDown() {
+/** 내려받기 항목: 지금 보는 것에 맞는 것만. */
+function downItems() {
   const m = $("downMenu");
-  closePopups("down");
   const items = [];
   const stem = (S.name ?? "파일").replace(/\.[^.]+$/, "");
   if (WEB && webFile && S.kind) items.push([arcFrom ? "이 파일 내려받기" : "원본 파일 내려받기", arcFrom ? `압축 파일(${srcName(arcFrom)}) 안에서 꺼내 저장` : "같은 파일의 사본을 다른 곳에 저장", async () => {
@@ -458,12 +457,76 @@ function showDown() {
   if (S.kind === "media" && S.convFile) items.push(["재생용 MP4로 내려받기", "어디서나 재생되는 H.264 형식으로 바꾼 파일", () => downloadFile(S.convFile, `${stem} (H.264).mp4`)]);
   if (S.pages.length && !PEEK) items.push([S.dirty ? "필기 포함 PDF로 내려받기" : "PDF로 내려받기", "펜·형광펜·서명을 넣은 PDF로 저장", () => { m.hidden = true; save(); }]);
   if (S.arcList?.length && S.arcAct?.unpack) items.push(["모두 내려받기(폴더에 압축 풀기)", WEB ? "고른 폴더에 같은 이름의 폴더를 만들어 풀기" : "압축 파일 옆에 같은 이름의 폴더를 만들어 풀기", () => { m.hidden = true; S.arcAct.unpack(); }]);
-  m.replaceChildren(...(items.length ? items.map(([t, sub, f]) => { const b = el("button", { role: "menuitem" }); b.append(t, el("small", {}, sub)); b.onclick = f; return b; }) : [el("div", { className: "empty" }, "내려받을 수 있는 것이 없습니다.")]));
-  const r = $("btnDown").getBoundingClientRect();
+  if (S.kind === "media" && !$("media").classList.contains("audio") && video.videoWidth && !PEEK) items.push(["지금 장면을 그림으로 저장", `${fmtTime(video.currentTime)} 장면 · PNG`, saveFrame]);
+  return items;
+}
+/** 메뉴를 띄운다. at: 단추(가운데 아래) 또는 {x, y}(그 자리). 항목 null은 구분선. */
+function openMenu(items, at) {
+  const m = $("downMenu");
+  m.replaceChildren(...(items.some(Boolean) ? items.map((it) => {
+    if (!it) return el("hr");
+    const [t, sub, f] = it;
+    const b = el("button", { role: "menuitem" }); b.append(t); if (sub) b.append(el("small", {}, sub)); b.onclick = () => { m.hidden = true; f(); }; return b;
+  }) : [el("div", { className: "empty" }, "내려받을 수 있는 것이 없습니다.")]));
   m.hidden = false;
-  m.style.top = r.bottom + 8 + "px";
-  m.style.left = Math.max(8, Math.min(innerWidth - m.offsetWidth - 8, r.left + r.width / 2 - m.offsetWidth / 2)) + "px";
+  let x, y;
+  if (at instanceof Element) { const r = at.getBoundingClientRect(); y = r.bottom + 8; x = r.left + r.width / 2 - m.offsetWidth / 2; }
+  else { x = at.x; y = at.y; if (y + m.offsetHeight > innerHeight - 8) y = Math.max(8, y - m.offsetHeight); }
+  m.style.top = Math.max(8, Math.min(innerHeight - m.offsetHeight - 8, y)) + "px";
+  m.style.left = Math.max(8, Math.min(innerWidth - m.offsetWidth - 8, x)) + "px";
   m.querySelector("button")?.focus();
+}
+function showDown() {
+  closePopups("down");
+  openMenu(downItems(), $("btnDown"));
+}
+/** 동영상·소리 메뉴(재생 화면에서 오른쪽 클릭): 재생 조작 + 내려받기. */
+function showMediaMenu(x, y) {
+  closePopups("down");
+  const audio = $("media").classList.contains("audio");
+  const k = (a) => (S.akeys[a] ? comboName(S.akeys[a]) : "");
+  const items = [
+    [video.paused ? "재생" : "일시 정지", k("play"), MEDIA_RUN.play],
+    [video.loop ? "반복 재생 끄기" : "반복 재생", k("loop"), MEDIA_RUN.loop],
+    [`재생 속도: ${P.rate === 1 ? "기본(1×)" : rateName(P.rate)}`, "누르면 속도 고르기", () => showRates()],
+    [video.muted ? "소리 켜기" : "소리 끄기", k("mute"), MEDIA_RUN.mute],
+  ];
+  if (!audio) {
+    items.push(null);
+    if (!PEEK) items.push([isFull ? "전체 화면 끝내기" : "전체 화면", k("vfull"), MEDIA_RUN.vfull]);
+    items.push([document.pictureInPictureElement ? "작은 창(PIP) 끝내기" : "작은 창(PIP)으로 보기", k("pip"), MEDIA_RUN.pip]);
+  }
+  if (PEEK) items.push(null, ["메인 창에서 이어 보기", "Enter", () => editInMain()]);
+  const dl = downItems();
+  if (dl.length) items.push(null, ...dl);
+  openMenu(items, { x, y });
+}
+/** 지금 보이는 장면을 PNG로 저장한다. 화면에서 바로 뜨고, 안 되면(다른 출처의 영상) 앱에 든 FFmpeg로 뽑는다. */
+async function saveFrame() {
+  const t = video.currentTime, path = S.path;
+  const name = `${(S.name ?? "동영상").replace(/\.[^.]+$/, "")} ${fmtTime(t).replace(/:/g, "-")}.png`;
+  let blob = null;
+  try {
+    const c = document.createElement("canvas");
+    c.width = video.videoWidth; c.height = video.videoHeight;
+    c.getContext("2d").drawImage(video, 0, 0);
+    blob = await new Promise((r) => c.toBlob(r, "image/png"));
+  } catch { blob = null; }   // 다른 출처의 영상이라 그림을 꺼낼 수 없다
+  try {
+    if (!T) {
+      if (!blob) return toast("이 장면은 저장할 수 없습니다.", 3000);
+      const n = await saveBlob(blob, name);
+      if (n) toast(`‘${n}’에 저장했습니다.`, 3200);
+      return;
+    }
+    const own = await T.core.invoke("save_dir").catch(() => "");
+    const to = await T.dialog.save({ defaultPath: (own ? own.replace(/[\\/]?$/, "\\") : "") + name, filters: [{ name: "PNG", extensions: ["png"] }] });
+    if (!to) return;
+    if (blob) await T.core.invoke("write_file", new Uint8Array(await blob.arrayBuffer()), { headers: { "x-path": encodeURIComponent(to) } });
+    else if (path) { toast("장면을 뽑는 중…", 0); await T.core.invoke("media_frame", { path, t, to }); }
+    else throw new Error("원본 파일 없음");
+    toast(`‘${baseName(to)}’에 저장했습니다.`, 3200);
+  } catch (e) { toast(`장면을 저장할 수 없습니다. (${e?.message ?? e})`, 5000); }
 }
 addEventListener("pointerdown", (e) => { if (!$("downMenu").hidden && !e.target.closest("#downMenu, #btnDown")) $("downMenu").hidden = true; }, true);
 // 문서 칸(iframe) 안을 누르면 이 창은 초점을 잃는다: 그때도 닫는다.
@@ -516,6 +579,7 @@ function resetDoc(kind, name, path) {
   pageIO?.disconnect(); thumbIO?.disconnect();
   pagesEl.replaceChildren(); side.replaceChildren();
   frame.removeAttribute("srcdoc");
+  if (resume) endResume(resume);
   video.onerror = null; video.pause(); video.removeAttribute("src"); video.load(); stopConv();
   S.findToken++; S.docToken++;
   if (ocrRun) { ocrRun = null; if (/^텍스트 인식/.test($("toast").textContent)) $("toast").hidden = true; }
@@ -785,6 +849,7 @@ function openMedia(src, name, path, audio = false, info = null, isUrl = false) {
   $("pRates").hidden = true; video.loop = false; $("pLoop").classList.remove("on"); $("media").classList.remove("idle");
   syncPlayer(); wake();
   const seq = openSeq;
+  armResume(path, seq);
   const tries = isUrl || !T ? [async () => src] : [
     async () => T.core.convertFileSrc(path, "media"),
     async () => T.core.convertFileSrc(path),
@@ -1087,6 +1152,69 @@ const MEDIA_RUN = {
   pip: () => { if (!$("media").classList.contains("audio")) togglePip(); },
   vfull: () => { if (!PEEK) setFull(); },
 };
+// ───────── 이어 보기: 빠른 미리보기에서 보던 곳부터 메인 창에서 계속 ─────────
+var posAt = 0;
+/** 빠른 미리보기: 보는 위치를 앱에 알려 둔다(메인 창이 가져간다). */
+function reportPos(force = false) {
+  if (!PEEK || !T || S.kind !== "media" || !S.path || !(video.currentTime > 0)) return;
+  const now = Date.now();
+  if (!force && now - posAt < 250) return;
+  posAt = now;
+  T.core.invoke("resume_set", { path: S.path, t: video.currentTime, playing: !video.paused && !video.ended }).catch(() => {});
+}
+if (PEEK) for (const ev of ["timeupdate", "pause", "play", "seeked"]) video.addEventListener(ev, () => reportPos(ev !== "timeupdate"));
+var resume = null;   // { seq, path, t, play, muted, until }
+/** 메인 창: 방금 빠른 미리보기에서 보던 파일이면 그 위치로 옮겨 이어 튼다. */
+async function armResume(path, seq) {
+  if (resume) endResume(resume);
+  if (PEEK || !T || !path) return;
+  const v = await T.core.invoke("resume_get", { path }).catch(() => null);
+  if (!Array.isArray(v) || seq !== openSeq || S.kind !== "media" || !(v[0] >= 1)) return;
+  resume = { seq, path, t: v[0], play: !!v[1], muted: video.muted, until: Date.now() + 20000 };
+  video.muted = true;   // 옮기기 전 처음 부분 소리가 잠깐 나지 않게
+  tryResume();
+}
+function endResume(r, msg = true) {
+  if (resume !== r) return;
+  resume = null;
+  video.muted = r.muted;
+  if (msg && /^이어 보던 곳/.test($("toast").textContent)) $("toast").hidden = true;
+}
+var resumeBusy = false;
+async function tryResume() {
+  const r = resume;
+  if (!r || resumeBusy) return;
+  if (r.seq !== openSeq || S.kind !== "media") return endResume(r);
+  // 바꾸면서 트는 중이면 그곳이 만들어질 때까지 더 기다린다(긴 영상은 시간이 걸린다).
+  if (Date.now() > r.until && !(conv && conv.seq === r.seq && Date.now() < r.until + 100000)) {
+    endResume(r);
+    if (video.paused) video.play().catch(() => {});
+    return toast("이어 보던 곳을 준비하지 못해 처음부터 틉니다.", 3000);
+  }
+  if (video.readyState < 1) return;
+  const dur = isFinite(video.duration) ? video.duration : 0;
+  let t = r.t;
+  if (dur && t > dur - 0.5) t = Math.max(0, dur - 0.5);
+  const end = video.seekable.length ? video.seekable.end(video.seekable.length - 1) : 0;
+  if (end + 0.05 < t) {
+    if (!video.paused) video.pause();
+    if (!/^이어 보던 곳/.test($("toast").textContent) || $("toast").hidden) toast(`이어 보던 곳(${fmtTime(t)})까지 준비하는 중…`, 0);
+    return;
+  }
+  // 가장 새 위치를 한 번 더 받는다(미리보기가 닫히며 마지막 위치를 남긴다).
+  resumeBusy = true;
+  const v = await T.core.invoke("resume_get", { path: r.path }).catch(() => null);
+  resumeBusy = false;
+  if (resume !== r || r.seq !== openSeq) return;
+  if (Array.isArray(v) && v[0] >= 1 && v[0] <= end + 0.05) { t = v[0]; r.play = !!v[1]; }
+  T.core.invoke("resume_clear").catch(() => {});
+  video.currentTime = t;
+  endResume(r);
+  if (r.play) video.play().catch(() => {}); else video.pause();
+  osd(`이어 보기 ${fmtTime(t)}`);
+}
+for (const ev of ["loadedmetadata", "durationchange", "progress", "canplay", "playing", "timeupdate"]) video.addEventListener(ev, () => resume && tryResume());
+
 /** 움직임이 없으면 재생 막대를 숨긴다(동영상만) */
 function wake() {
   const m = $("media");
@@ -1119,6 +1247,7 @@ function wake() {
   $("pFwd").onclick = () => seekBy(10);
   $("pMute").onclick = () => { video.muted = !video.muted; if (!video.muted && video.volume === 0) video.volume = 0.5; };
   $("pVol").oninput = (e) => { video.muted = false; video.volume = +e.target.value; };
+  $("media").addEventListener("contextmenu", (e) => { if (S.kind !== "media" || e.target.closest("#pRates")) return; e.preventDefault(); showMediaMenu(e.clientX, e.clientY); });
   $("pLoop").onclick = MEDIA_RUN.loop;
   $("pPip").onclick = togglePip;
   $("pFull").onclick = () => setFull();
@@ -2116,7 +2245,7 @@ function closeWindow() {
   if (isFull) setFull(false);
   T?.window.getCurrentWindow().close().catch(() => {});
 }
-function editInMain() { if (T && S.path) T.core.invoke("open_in_main", { path: S.path }); }
+function editInMain() { if (T && S.path) { reportPos(true); T.core.invoke("open_in_main", { path: S.path }); } }
 
 /** 도구 옵션(굵기·색) 단축키: 옵션 창이 보일 때만 */
 function toolSize(i) {
@@ -2577,7 +2706,7 @@ if (T) {
   if (PEEK) {
     // 빠른 미리보기 창: 탐색기에서 고른 파일 경로를 받아 보여 준다.
     T.event.listen("peek-open", (ev) => openPath(ev.payload));
-    T.event.listen("peek-clear", () => { openSeq++; resetDoc(null, "", null); });
+    T.event.listen("peek-clear", () => { reportPos(true); openSeq++; resetDoc(null, "", null); });
     T.core.invoke("peek_path").then((path) => path && openPath(path));
     win.onCloseRequested((ev) => { ev.preventDefault(); T.core.invoke("peek_hide"); });
   } else {
