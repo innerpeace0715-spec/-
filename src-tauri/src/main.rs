@@ -332,23 +332,60 @@ pub fn show_main(app: &AppHandle, path: Option<String>) {
         let _one_at_a_time = BUSY.lock();
         // 열 파일은 PENDING에 두고 화면 쪽이 initial_file로 가져간다.
         // (창이 아직 뜨는 중이어도, 이미 떠 있어도 같은 길로 전달되어 놓치지 않는다.)
-        if path.is_some() {
+        let has_file = path.is_some();
+        if has_file {
             *PENDING.lock().unwrap() = path;
         }
-        if let Some(w) = app.get_webview_window("main") {
-            let _ = w.emit("open-file", ());
+        let w = match app.get_webview_window("main") {
+            Some(w) => {
+                let _ = w.emit("open-file", ());
+                w
+            }
+            None => match build_main(&app) {
+                Some(w) => w,
+                None => return,
+            },
+        };
+        let visible = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false);
+        if !has_file || visible {
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
             return;
         }
-        let _ = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
-            .title("미리보기")
-            .inner_size(1280.0, 820.0)
-            .min_inner_size(900.0, 560.0)
-            .additional_browser_args(BROWSER_ARGS)
-            .build();
+        // 숨어 있던 창에 파일을 연다: 시작 화면이 잠깐 보이지 않게, 화면 쪽이 파일을 그린 뒤 main_show로 띄운다.
+        // 혹시 소식이 없으면 잠시 뒤 그냥 띄운다.
+        let app2 = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            if let Some(w) = app2.get_webview_window("main") {
+                if !w.is_visible().unwrap_or(true) {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+        });
     });
+}
+
+/// 메인 창을 숨긴 채 만든다(처음 띄우는 데 1~2초 걸리므로 미리 만들어 둔다).
+fn build_main(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("미리보기")
+        .inner_size(1280.0, 820.0)
+        .min_inner_size(900.0, 560.0)
+        .visible(false)
+        .additional_browser_args(BROWSER_ARGS)
+        .build()
+        .ok()
+}
+
+/// 화면 쪽이 파일을 다 그렸다: 메인 창을 띄운다.
+#[tauri::command]
+fn main_show(window: tauri::WebviewWindow) {
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 // ── 설정(빠른 미리보기 켬/끔, 첫 실행 여부) ──
@@ -522,7 +559,7 @@ fn main() {
         ))
         .invoke_handler(tauri::generate_handler![
             read_file, read_head, file_info, write_file, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
-            peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, archive_open, archive_unpack, copy_file, media_log, save_dir
+            peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, archive_open, archive_unpack, copy_file, main_show, media_log, save_dir
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -557,6 +594,15 @@ fn main() {
             let args: Vec<String> = std::env::args().collect();
             if !args.iter().any(|a| a == "--hidden") {
                 show_main(&handle, file_arg(args));
+            } else {
+                // 트레이로 시작했을 때: 메인 창을 숨긴 채 미리 만들어 두어 처음 열 때도 바로 뜨게 한다.
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    if h.get_webview_window("main").is_none() {
+                        let _ = build_main(&h);
+                    }
+                });
             }
             Ok(())
         })

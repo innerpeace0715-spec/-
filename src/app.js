@@ -2488,11 +2488,27 @@ if (T) {
       if (t === "drop" && ev.payload.paths?.[0]) openPath(ev.payload.paths[0]);
     });
     win.onCloseRequested(async (ev) => {
+      // 닫아도 창을 없애지 않고 숨긴다: 다음에 열 때 창을 새로 만드느라 늦어지지 않게.
+      ev.preventDefault();
       closeEditor(true);
       T.core.invoke("hotkeys_pause", { on: false }).catch(() => {});
-      if (!(await confirmDiscard())) ev.preventDefault();
+      if (!(await confirmDiscard())) return;
+      if (isFull) setFull(false);
+      openSeq++; resetDoc(null, "", null); $("info").hidden = true; document.body.classList.remove("info"); showRecent();
+      win.hide().catch(() => win.destroy());
     });
-    const takePending = () => T.core.invoke("initial_file").then((path) => path && openPath(path));
+    // 열 파일 받기: 숨어 있던 창이면 파일을 그린 뒤에 띄운다(시작 화면이 먼저 비치지 않게).
+    const takePending = async () => {
+      const path = await T.core.invoke("initial_file").catch(() => null);
+      if (!path) return;
+      document.body.classList.add("opening");
+      const opened = openPath(path).catch(() => {});
+      // 무엇이든 그려지면(간이 보기·정보 카드 포함) 바로 띄운다. 오래 걸려도 1.5초 뒤에는 띄운다.
+      const drawn = (async () => { for (let i = 0; i < 50 && !(S.kind || !$("info").hidden); i++) await sleep(30); })();
+      await Promise.race([opened, drawn]);
+      document.body.classList.remove("opening");
+      T.core.invoke("main_show").catch(() => {});
+    };
     T.event.listen("open-file", takePending);
     T.event.listen("quit-request", async () => { closeEditor(true); if (await confirmDiscard()) T.core.invoke("quit"); });
     takePending();

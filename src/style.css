@@ -457,6 +457,8 @@ body.dragging #drop img { transform: translateY(-6px) scale(1.08); }
 #info .row .tb:not(.accent) { background: var(--chip); border: 1px solid var(--hair); }
 body.peek #info .card { padding: 28px 24px 22px; }
 
+/* 다른 창에서 넘겨받은 파일을 여는 동안: 시작 화면을 비추지 않는다 */
+body.opening #start { visibility: hidden; }
 /* 내려받기 메뉴 */
 #downMenu { position: fixed; z-index: 75; min-width: 236px; max-width: 340px; padding: 6px; border-radius: 16px; display: flex; flex-direction: column; animation: optsin .28s var(--spring) both; }
 #downMenu[hidden] { display: none; }
