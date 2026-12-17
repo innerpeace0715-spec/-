@@ -26,7 +26,23 @@ fn run(png: &[u8]) -> windows::core::Result<Value> {
     writer.FlushAsync()?.join()?;
     writer.DetachStream()?;
     stream.Seek(0)?;
-    let bitmap = BitmapDecoder::CreateAsync(&stream)?.join()?.GetSoftwareBitmapAsync()?.join()?;
+    let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
+    // 인식기가 받는 최대 크기를 넘으면 줄여서 넘기고, 찾은 글자 위치는 다시 키운다.
+    let (w, h) = (decoder.PixelWidth()?, decoder.PixelHeight()?);
+    let max = OcrEngine::MaxImageDimension().unwrap_or(10000).max(1000);
+    let k = (max as f64 / w.max(h) as f64).min(1.0);
+    let bitmap = if k < 1.0 {
+        use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, BitmapTransform, ColorManagementMode, ExifOrientationMode};
+        let t = BitmapTransform::new()?;
+        t.SetScaledWidth(((w as f64 * k) as u32).max(1))?;
+        t.SetScaledHeight(((h as f64 * k) as u32).max(1))?;
+        decoder
+            .GetSoftwareBitmapTransformedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied, &t, ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)?
+            .join()?
+    } else {
+        decoder.GetSoftwareBitmapAsync()?.join()?
+    };
+    let back = 1.0 / k as f32;
 
     // 한국어 엔진이 있으면 그것을 쓴다(한글과 영문·숫자를 함께 읽는다). 없으면 사용자 언어 설정을 따른다.
     let korean = Language::CreateLanguage(&HSTRING::from("ko"))
@@ -45,7 +61,7 @@ fn run(png: &[u8]) -> windows::core::Result<Value> {
         lines.push(line.Text()?.to_string());
         for word in line.Words()? {
             let r = word.BoundingRect()?;
-            words.push(json!({ "t": word.Text()?.to_string(), "x": r.X, "y": r.Y, "w": r.Width, "h": r.Height }));
+            words.push(json!({ "t": word.Text()?.to_string(), "x": r.X * back, "y": r.Y * back, "w": r.Width * back, "h": r.Height * back }));
         }
     }
     Ok(json!({ "text": lines.join("\n"), "words": words }))

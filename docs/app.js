@@ -2280,6 +2280,49 @@ const RUN = {
 };
 for (const t of Object.keys(TOOL_LABEL)) RUN[t] = () => pickTool(t);
 
+// ───────── 이미지 복사(Ctrl+C) ─────────
+/** 지금 동영상 장면을 PNG로. 화면에서 바로 꺼내고, 안 되면(다른 출처) 앱에 든 FFmpeg로 뽑는다. */
+async function frameBlob() {
+  try {
+    const c = document.createElement("canvas");
+    c.width = video.videoWidth; c.height = video.videoHeight;
+    c.getContext("2d").drawImage(video, 0, 0);
+    const b = await new Promise((r) => c.toBlob(r, "image/png"));
+    if (b) return b;
+  } catch {}
+  if (!T || !S.path) throw new Error("이 장면은 꺼낼 수 없습니다");
+  const bytes = await T.core.invoke("media_frame_png", { path: S.path, t: video.currentTime });
+  return new Blob([bytes], { type: "image/png" });
+}
+/** 지금 보이는 쪽(펜·형광펜 포함)을 PNG로. 그림 파일은 원래 해상도로. */
+async function pageBlob(p) {
+  const k = p.bitmap ? (p.bitmap.width || p.w) / p.w : 2;
+  const { cv } = await renderFull(p, k, { white: true, annots: true });
+  return await new Promise((r, j) => cv.toBlob((b) => (b ? r(b) : j(new Error("그림을 만들지 못했습니다"))), "image/png"));
+}
+/** Ctrl+C: 고른 글자가 없으면 지금 보는 그림·쪽·동영상 장면을 이미지로 복사한다. 처리했으면 true. */
+function copyImage(e) {
+  const ae = document.activeElement;
+  if (ae && (/^(INPUT|TEXTAREA)$/.test(ae.tagName) || ae.isContentEditable)) return false;
+  const sel = window.getSelection();
+  if (sel && !sel.isCollapsed && sel.toString().trim()) return false;   // 고른 글자는 글자로 복사
+  let make = null, what = "";
+  if (S.kind === "media" && video.videoWidth && !$("media").classList.contains("audio")) { make = frameBlob(); what = `${fmtTime(video.currentTime)} 장면`; }
+  else if (S.pages.length && S.pages[S.current]) {
+    const p = S.pages[S.current];
+    make = pageBlob(p); what = S.kind === "image" || p.bitmap ? "그림" : `${S.current + 1}쪽`;
+  }
+  if (!make) return false;
+  e.preventDefault();
+  make.catch(() => {});
+  const done = () => toast(`${what}을 이미지로 복사했습니다. 다른 곳에 Ctrl+V로 붙여 넣으세요.`, 2600);
+  const fail = (err) => toast(`이미지를 복사할 수 없습니다. (${err?.message ?? err})`, 4000);
+  let p;
+  try { p = navigator.clipboard.write([new ClipboardItem({ "image/png": make })]); }   // 만드는 동안 기다리게 바로 맡긴다
+  catch { p = make.then((b) => navigator.clipboard.write([new ClipboardItem({ "image/png": b })])); }
+  p.then(done, (err) => make.then((b) => navigator.clipboard.write([new ClipboardItem({ "image/png": b })])).then(done, fail));
+  return true;
+}
 function onKey(e) {
   if (e.key === "F5" || (e.key === "BrowserRefresh")) return e.preventDefault();   // 새로 고침하면 표시가 사라진다
   if ($("dlg").open) return;
@@ -2306,6 +2349,7 @@ function onKey(e) {
     if (run?.[0]) run[1]();
     return;
   }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyC" && copyImage(e)) return;
   const field = typing && (ae === $("findInput") || ae === $("regionText"));
   if (typing && !field) return;   // 글자 상자(텍스트 도구 등)에 입력 중
   // 초점이 단추에 있으면 Enter·Space는 그 단추를 누른다.
@@ -2740,9 +2784,9 @@ if (T) {
       document.body.classList.remove("opening");
       T.core.invoke("main_show").catch(() => {});
     };
-    T.event.listen("open-file", takePending);
     T.event.listen("quit-request", async () => { closeEditor(true); if (await confirmDiscard()) T.core.invoke("quit"); });
-    takePending();
+    // 받는 쪽을 다 걸어 둔 뒤에 처음 확인한다(그 사이에 온 "열어라" 알림을 놓치지 않게).
+    T.event.listen("open-file", takePending).catch(() => {}).finally(takePending);
   }
 } else {
   // 크롬북 파일 앱의 '연결 프로그램'으로 열었을 때

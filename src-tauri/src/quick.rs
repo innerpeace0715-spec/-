@@ -50,6 +50,9 @@ static HELD_AT: AtomicU32 = AtomicU32::new(0);
 /// 마지막으로 방향키를 눌렀을 때의 커서 위치. 그 뒤 마우스를 안 움직였으면 키보드로 고른 파일이 우선이다.
 static NAV_POS: AtomicI64 = AtomicI64::new(i64::MIN);
 static TX: OnceLock<Mutex<Sender<Msg>>> = OnceLock::new();
+static APP: OnceLock<AppHandle> = OnceLock::new();
+/// 미리보기 창 핸들(키보드 훅에서 "지금 맨 앞이 미리보기 창인가"를 빨리 보려고).
+static PEEK_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 enum Msg {
     /// (탐색기 창, 누른 키) 보여 줄 파일이 없으면 키를 원래 받을 곳에 돌려준다.
@@ -59,8 +62,8 @@ enum Msg {
     Refresh,
     Close,
     Circle,
-    /// 미리보기 중인 파일을 뷰어 창에서 연다(탐색기에서 Enter나 메인 창 키).
-    Main,
+    /// 초점이 입력 칸일 수도 있는 곳에서 누른 Enter: 입력 칸이면 키를 돌려주고, 아니면 메인 창으로.
+    MaybeMain(u32),
     Log(String),
 }
 
@@ -70,6 +73,23 @@ fn send(m: Msg) {
             let _ = tx.send(m);
         }
     }
+}
+
+/// 미리보기 중인 파일을 메인 창에서 연다. 키보드 훅에서 바로 부른다:
+/// 작업 스레드가 탐색기 선택을 읽느라(최대 몇 초) 바쁠 때도 전환이 늦거나 씹히지 않게, 별도 스레드에서 곧장 처리한다.
+fn go_main() {
+    std::thread::spawn(|| {
+        let Some(app) = APP.get() else { return };
+        let path = crate::PEEK_PATH.lock().unwrap().clone();
+        match path {
+            Some(path) => {
+                log(&format!("메인 창에서 엽니다: {path}"));
+                crate::show_main(app, Some(path));
+                hide(app);
+            }
+            None => log("메인 창 전환: 미리보기 중인 파일이 없습니다"),
+        }
+    });
 }
 
 pub fn set_enabled(app: &AppHandle, on: bool) {
@@ -95,6 +115,7 @@ pub fn start(app: AppHandle, enabled: bool, quick: u32, circle: u32) {
     set_keys(quick, circle);
     let (tx, rx) = channel();
     let _ = TX.set(Mutex::new(tx));
+    let _ = APP.set(app.clone());
     // 첫 스페이스에 바로 뜨도록 미리보기 창을 뒤에서 미리 만들어 둔다.
     if enabled {
         let app = app.clone();
@@ -328,11 +349,28 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     return LRESULT(1);
                 }
                 // 미리보기는 초점을 가져가지 않으므로, 떠 있는 동안 탐색기에서 누른 Enter·메인 창 키를 여기서 받는다.
+                // 미리보기 창을 눌러 초점이 그쪽으로 간 경우(동영상 재생·스크롤 등)에도 받는다.
                 if VISIBLE.load(Ordering::Relaxed) && (key == 0x0D || key == MAIN_KEY.load(Ordering::Relaxed)) {
-                    if let Ready::Yes(_) = explorer_ready(false) {
-                        hold();
-                        send(Msg::Main);
-                        return LRESULT(1);
+                    let fg = GetForegroundWindow();
+                    let on_peek = fg.0 as isize != 0 && fg.0 as isize == PEEK_HWND.load(Ordering::Relaxed);
+                    let ready = if on_peek { Ready::Yes(fg) } else { explorer_ready(false) };
+                    match ready {
+                        Ready::Yes(_) => {
+                            hold();
+                            go_main();
+                            return LRESULT(1);
+                        }
+                        // 초점이 목록 밖(주소창일 수도 있다): Enter는 확인 후, 메인 창 키는 글자가 아니므로 바로.
+                        Ready::Maybe(_) => {
+                            hold();
+                            if key == 0x0D {
+                                send(Msg::MaybeMain(vk));
+                            } else {
+                                go_main();
+                            }
+                            return LRESULT(1);
+                        }
+                        Ready::No => {}
                     }
                 }
                 // 미리보기가 떠 있을 때 Ctrl+W(Ctrl+F4)는 탐색기가 아니라 미리보기를 닫는다.
@@ -471,6 +509,9 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                 }
                 {
                     let sel = crate::explorer::pick(uia.as_ref(), fg, false, false).1;
+                    if !VISIBLE.load(Ordering::SeqCst) {
+                        continue; // 읽는 사이에 닫혔거나 메인 창으로 넘어갔다: 다시 띄우지 않는다
+                    }
                     if sel != last_sel {
                         last_sel = sel.clone();
                         if let Some(path) = sel {
@@ -490,11 +531,11 @@ fn worker(app: AppHandle, rx: Receiver<Msg>) {
                 Ok(path) => crate::show_main(&app, Some(path)),
                 Err(e) => log(&format!("화면 캡처 실패: {e}")),
             },
-            Msg::Main => {
-                if let Some(path) = shown.take() {
-                    log(&format!("메인 창에서 엽니다: {path}"));
-                    crate::show_main(&app, Some(path));
-                    hide(&app);
+            Msg::MaybeMain(vk) => {
+                if focus_is_input() {
+                    replay_key(vk);
+                } else {
+                    go_main();
                 }
             }
             Msg::Log(s) => log(&s),
@@ -601,7 +642,12 @@ fn peek_window(app: &AppHandle) -> Option<WebviewWindow> {
         .center()
         .build()
     {
-        Ok(w) => Some(w),
+        Ok(w) => {
+            if let Ok(h) = w.hwnd() {
+                PEEK_HWND.store(h.0 as isize, Ordering::Relaxed);
+            }
+            Some(w)
+        }
         Err(e) => {
             log(&format!("미리보기 창 만들기 실패: {e}"));
             None

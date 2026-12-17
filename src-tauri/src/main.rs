@@ -151,6 +151,16 @@ fn resume_get(path: String) -> Option<(f64, bool)> {
 fn resume_clear() {
     *RESUME.lock().unwrap() = None;
 }
+/// 동영상의 한 장면(t초)을 PNG 바이트로 준다(복사하기용).
+#[tauri::command(async)]
+fn media_frame_png(app: AppHandle, path: String, t: f64) -> Result<Response, String> {
+    let ffmpeg = app.path().resource_dir().map_err(|e| e.to_string())?.join("bin").join("ffmpeg.exe");
+    let tmp = std::env::temp_dir().join(format!("miribogi-frame-{}.png", std::process::id()));
+    media::frame(&ffmpeg, &path, t, &tmp.to_string_lossy())?;
+    let bytes = std::fs::read(&tmp).map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(&tmp);
+    Ok(Response::new(bytes?))
+}
 /// 동영상의 한 장면(t초)을 PNG로 저장한다(앱에 든 FFmpeg로: 화면이 못 푸는 HEVC도 된다). 뷰어 창만.
 #[tauri::command(async)]
 fn media_frame(app: AppHandle, window: tauri::WebviewWindow, path: String, t: f64, to: String) -> Result<(), String> {
@@ -686,7 +696,7 @@ fn main() {
             Some(vec!["--hidden"]),
         ))
         .invoke_handler(tauri::generate_handler![
-            read_file, read_head, file_info, write_file, resume_set, resume_get, resume_clear, media_frame, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
+            read_file, read_head, file_info, write_file, resume_set, resume_get, resume_clear, media_frame, media_frame_png, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
             peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, archive_open, archive_unpack, copy_file, main_show, main_hide, set_dirty, media_read, media_log, save_dir
         ])
         .setup(|app| {
