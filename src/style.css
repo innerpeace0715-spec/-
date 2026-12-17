@@ -68,7 +68,7 @@ body::before {
 @keyframes drift { from { transform: translate3d(-2%, -1.5%, 0) scale(1); } to { transform: translate3d(2%, 2%, 0) scale(1.06); } }
 [hidden] { display: none !important; }
 
-#bar, #side, #find, #region, #toast, #drop, #recentList button, dialog, #info .card, #audioCard {
+#bar, #side, #find, #region, #toast, #backArc, #drop, #recentList button, dialog, #info .card, #audioCard {
   background: linear-gradient(180deg, var(--sheen), transparent 46%), var(--glass);
   -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
   border: 1px solid var(--edge);
@@ -457,6 +457,10 @@ body.dragging #drop img { transform: translateY(-6px) scale(1.08); }
 #info .row .tb:not(.accent) { background: var(--chip); border: 1px solid var(--hair); }
 body.peek #info .card { padding: 28px 24px 22px; }
 
+/* 압축 파일 안의 파일을 볼 때: 목록으로 돌아가기 */
+#backArc { position: fixed; left: 18px; bottom: 24px; z-index: 70; height: 36px; padding: 0 16px 0 12px; border-radius: 18px; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; display: flex; align-items: center; gap: 6px; max-width: 46vw; }
+#backArc[hidden] { display: none; }
+#backArc span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #toast {
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 80;
   max-width: min(560px, 90vw); padding: 10px 18px; border-radius: 22px;

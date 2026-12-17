@@ -18,7 +18,9 @@ const IMAGE_EXT = ["png", "jpg", "jpeg", "jfif", "pjpeg", "webp", "gif", "bmp", 
 const VIDEO_EXT = ["mp4", "m4v", "webm", "mov", "mkv", "ogv", "3gp", "ts", "m2ts", "mpg", "mpeg", "avi", "wmv"];
 const AUDIO_EXT = ["mp3", "wav", "m4a", "m4b", "aac", "ogg", "oga", "opus", "flac", "weba", "wma"];
 const MEDIA_EXT = [...VIDEO_EXT, ...AUDIO_EXT];
-const ALL_EXT = ["pdf", ...IMAGE_EXT, ...new Set([...OFFICE_EXT, ...HTML_EXT]), ...MEDIA_EXT];
+// 열면 자동으로 풀어 안의 파일 목록을 보여 주는 압축 형식(앱이 직접 또는 Windows tar.exe로 푼다)
+const ARC_EXT = ["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "cab", "jar", "apk", "vsix", "nupkg", "xpi", "whl"];
+const ALL_EXT = ["pdf", ...IMAGE_EXT, ...new Set([...OFFICE_EXT, ...HTML_EXT]), ...MEDIA_EXT, ...ARC_EXT.filter((e) => !HTML_EXT.includes(e))];
 
 const $ = (id) => document.getElementById(id);
 const viewer = $("viewer"), pagesEl = $("pages"), side = $("side"), frame = $("frame"), video = $("video");
@@ -219,16 +221,22 @@ function sniff(h) {
 }
 
 async function openPath(path) {
-  if (!(await confirmDiscard())) return;
+  if (!(await confirmDiscard())) { arcNext = null; return; }
   const seq = ++openSeq;
   const name = baseName(path), ext = extOf(name);
+  // 압축 파일 안에서 연 파일이면 목록으로 돌아가는 단추를 띄운다.
+  arcFrom = arcNext; arcNext = null;
+  $("backArc").hidden = !arcFrom;
+  if (arcFrom) $("backArc").querySelector("span").textContent = baseName(arcFrom);
   let info = null;
   try {
     info = await T.core.invoke("file_info", { path }).catch(() => null);
     fresh(seq);
     if (info?.dir) return showInfo(name, path, info);
     const cap = (TEXT_EXT.includes(ext) ? 16 : PEEK ? 400 : 1500) * MB;
-    if (MEDIA_EXT.includes(ext)) {
+    if (ARC_EXT.includes(ext) && T) {
+      await openArchive(path, name, seq);
+    } else if (MEDIA_EXT.includes(ext)) {
       openMedia(path, name, path, AUDIO_EXT.includes(ext), info);
     } else if (!ALL_EXT.includes(ext)) {
       // 확장자로 모르는 파일: 앞부분을 보고 글이면 글로, PDF·그림이면 그대로, 압축·복합 문서면 안을 열어 본다.
@@ -292,6 +300,67 @@ async function openPath(path) {
     else toast(`파일을 열 수 없습니다. (${msg})`);
   }
 }
+
+// ───────── 압축 파일 ─────────
+let arcNext = null, arcFrom = null;   // 다음에 열 파일이 든 압축 파일 / 지금 파일이 든 압축 파일
+/** 압축 파일: 임시 폴더에 자동으로 풀고 안의 파일 목록을 보여 준다. 파일이 하나뿐이면 곧바로 그 파일을 연다. */
+async function openArchive(path, name, seq) {
+  toast("압축을 푸는 중…", 0);
+  const l = await T.core.invoke("archive_open", { path });
+  fresh(seq);
+  $("toast").hidden = true;
+  const files = Array.isArray(l?.files) ? l.files : [];
+  if (!files.length) throw new Error(l?.skipped ? "암호가 걸렸거나 손상되어 풀 수 있는 파일이 없습니다." : "빈 압축 파일입니다.");
+  if (files.length === 1) {
+    arcNext = path;
+    setTimeout(() => openPath(files[0].path), 0);
+    return;
+  }
+  const e = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const total = files.reduce((a, f) => a + (f.size || 0), 0);
+  const rows = files.slice(0, 5000).map((f, i) => {
+    const k = kindName(extOf(f.name)) || "파일", cut = f.name.lastIndexOf("/");
+    const dir = cut > 0 ? `<span class="dir">${e(f.name.slice(0, cut + 1))}</span>` : "";
+    return `<tr data-i="${i}" tabindex="0"><td>${dir}${e(f.name.slice(cut + 1))}</td><td class="kind">${e(k)}</td><td class="num">${fmtSize(f.size)}</td></tr>`;
+  }).join("");
+  resetDoc("html", name, path);
+  frame.srcdoc = `<!doctype html><html lang="ko"><meta charset="utf-8"><style>${FRAME_CSS}
+    .arc{display:flex;align-items:center;gap:12px;margin:0 0 14px} .arc b{font-size:17px} .arc .sub{color:#6e6e73;font-size:13px;flex:1}
+    .arc button{font:inherit;font-size:13px;height:32px;padding:0 16px;border-radius:16px;border:0;background:#0a84ff;color:#fff;cursor:pointer}
+    tr[data-i]{cursor:pointer} tr[data-i]:hover td,tr[data-i]:focus td{background:#e8f1ff!important} tr[data-i]:focus{outline:none}
+    .dir{color:#8e8e93} td.kind{color:#6e6e73;white-space:nowrap;font-size:12px}</style><body><div class="sheet wide">
+    <div class="arc"><b>${e(name)}</b><span class="sub">파일 ${files.length}개 · ${fmtSize(total)}${l.skipped ? ` · 풀지 못한 항목 ${l.skipped}개(암호·손상)` : ""} · 눌러서 열기</span>
+    <button data-act="unpack" title="이 압축 파일이 있는 폴더에 같은 이름의 폴더를 만들어 풉니다">폴더에 압축 풀기</button></div>
+    <table class="grid list"><thead><tr><th>이름</th><th>종류</th><th>크기</th></tr></thead><tbody>${rows}</tbody></table></div></body></html>`;
+  frame.onload = () => {
+    const d = frame.contentDocument;
+    frame.contentWindow.addEventListener("keydown", (ev) => {
+      const tr = ev.target.closest?.("tr[data-i]");
+      if (tr && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); return pick(tr); }
+      if (tr && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) { ev.preventDefault(); (ev.key === "ArrowDown" ? tr.nextElementSibling : tr.previousElementSibling)?.focus(); return; }
+      onKey(ev);
+    });
+    d.addEventListener("contextmenu", (ev) => ev.preventDefault());
+    d.addEventListener("click", (ev) => {
+      if (ev.target.closest?.("[data-act=unpack]")) return unpackArchive(path);
+      const tr = ev.target.closest?.("tr[data-i]");
+      if (tr) pick(tr);
+    });
+  };
+  const pick = (tr) => { const f = files[+tr.dataset.i]; if (!f) return; arcNext = path; openPath(f.path); };
+}
+/** 압축 파일 옆에 폴더를 만들어 풀고 그 폴더를 탐색기로 연다. */
+async function unpackArchive(path) {
+  toast("압축을 푸는 중…", 0);
+  try {
+    const dir = await T.core.invoke("archive_unpack", { path });
+    toast(`압축을 풀었습니다: ${dir}`, 4000);
+    T.opener?.openPath(dir).catch(() => {});
+  } catch (e) { toast(`압축을 풀 수 없습니다. (${e?.message ?? e})`, 5000); }
+}
+$("backArc").onclick = () => { if (arcFrom) openPath(arcFrom); };
+// 마우스 뒤로 단추로도 목록으로
+addEventListener("mouseup", (e) => { if (e.button === 3 && arcFrom && !$("backArc").hidden) { e.preventDefault(); openPath(arcFrom); } });
 
 async function openFileObject(file) {
   if (!file || !(await confirmDiscard())) return;
@@ -785,7 +854,7 @@ async function playConverted(path, audio, seq, errs, fail, setSrc) {
       $("toast").hidden = true;
       return playFile(st.file, started ? video.currentTime : 0, started && video.paused);
     }
-    await sleep(started ? 300 : 120);
+    await sleep(started ? 250 : 40);
   }
 }
 

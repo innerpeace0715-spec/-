@@ -195,6 +195,22 @@ pub fn cancel(name: &str) {
     });
 }
 
+/// 앱이 뜰 때 해독기를 한 번 실행해 둔다(Windows가 처음 실행하는 프로그램을 검사하느라 첫 변환이 늦어지지 않게).
+pub fn warm(ffmpeg: Option<PathBuf>) {
+    let Some(exe) = ffmpeg.filter(|p| p.is_file()) else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(["-hide_banner", "-version"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let _ = cmd.status();
+    });
+}
+
 /// 최근에 본 변환본이 오래된 것으로 지워지지 않게 수정 시각을 새로 한다.
 fn filetime_touch(p: &Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new().append(true).open(p)?.set_modified(std::time::SystemTime::now())
@@ -300,10 +316,10 @@ fn run_ffmpeg(name: &str, exe: &Path, src: &Path, dst: &Path, audio: bool, hw: b
         let vf = "scale='if(gte(iw,ih),min(iw,1920),-2)':'if(gte(iw,ih),-2,min(ih,1920))'";
         let pix = if enc == "h264_mf" { "nv12" } else { "yuv420p" };
         cmd.args(["-map", "0:v:0", "-map", "0:a:0?", "-vf"]).arg(format!("{vf},format={pix}"));
-        // 1초마다 키프레임 → 1초 단위 조각: 시작이 빠르고 중간부터 보기도 쉽다.
         cmd.args(["-c:v", enc, "-b:v", "6M", "-g", "30", "-c:a", "aac", "-b:a", "192k"]);
     }
-    cmd.args(["-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4"]).arg(dst);
+    // 0.2초마다 조각을 써서 바로 내보낸다: 첫 화면이 0.2초 분량만 바뀌면 뜬다(키프레임은 1초마다).
+    cmd.args(["-frag_duration", "200000", "-flush_packets", "1", "-movflags", "empty_moov+default_base_moof", "-f", "mp4"]).arg(dst);
     cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     {

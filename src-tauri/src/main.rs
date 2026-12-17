@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod media;
+mod archive;
 mod office;
 mod winocr;
 #[cfg(windows)]
@@ -128,6 +129,18 @@ fn media_probe(path: String) -> Vec<String> {
 fn media_start(app: AppHandle, path: String, audio: bool) -> Result<media::JobInfo, String> {
     let ffmpeg = app.path().resource_dir().ok().map(|d| d.join("bin").join("ffmpeg.exe"));
     media::start(&path, audio, ffmpeg)
+}
+
+/// 압축 파일을 임시 폴더에 풀고(같은 파일이면 다시 풀지 않는다) 안의 파일 목록을 준다.
+#[tauri::command(async)]
+fn archive_open(path: String) -> Result<archive::Listing, String> {
+    archive::open(&path)
+}
+
+/// 압축 파일 옆 폴더에 푼다.
+#[tauri::command(async)]
+fn archive_unpack(path: String) -> Result<String, String> {
+    archive::unpack(&path)
 }
 
 #[tauri::command]
@@ -493,11 +506,12 @@ fn main() {
         ))
         .invoke_handler(tauri::generate_handler![
             read_file, read_head, file_info, write_file, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
-            peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, media_log, save_dir
+            peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, archive_open, archive_unpack, media_log, save_dir
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             office::clean_cache();
+            media::warm(handle.path().resource_dir().ok().map(|d| d.join("bin").join("ffmpeg.exe")));
 
             let mut s = load_settings(&handle);
             let quick_on = s["quick"].as_bool().unwrap_or(true);
