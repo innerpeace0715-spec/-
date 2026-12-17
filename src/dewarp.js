@@ -193,7 +193,9 @@ export function analyze(cv) {
     }
   }
   // 펼지 말지는 실제로 잰 띠들만 보고 정한다(이어 붙인 가장자리 값으로 평평한 쪽을 휜 것으로 보지 않게).
-  const real = Array.from({ length: S }, (_, s) => (s > 0 && measured[s - 1]) || (s < S - 1 && measured[s]));
+  // 이어 붙인 가장자리 띠도 글자가 있으면 넣는다(제본 쪽 첫 낱말만 급하게 꺾인 사진은 그 띠에만 휨이 있다).
+  const near = (arr, s) => (s > 0 && arr[s - 1]) || (s < S - 1 && arr[s]);
+  const real = Array.from({ length: S }, (_, s) => near(measured, s) || (near(solid, s) && total[s] > busy * 0.15));
   let bend = 0;
   for (let i = 0; i < NY; i++) {
     let a = Infinity, b = -Infinity;

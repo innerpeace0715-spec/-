@@ -18,7 +18,7 @@ PDF와 이미지를 열고, 보고, 표시하는 Windows용 뷰어 (Tauri 2, Rus
 
 ## 설치 파일 받기
 
-[미리보기_2.9.7_x64-setup.exe](https://github.com/innerpeace0715-spec/-/raw/claude/dreamy-ptolemy-xx9ove/installer/%EB%AF%B8%EB%A6%AC%EB%B3%B4%EA%B8%B0_2.9.7_x64-setup.exe)
+[미리보기_2.9.8_x64-setup.exe](https://github.com/innerpeace0715-spec/-/raw/claude/dreamy-ptolemy-xx9ove/installer/%EB%AF%B8%EB%A6%AC%EB%B3%B4%EA%B8%B0_2.9.8_x64-setup.exe)
 
 ## 빌드
 
