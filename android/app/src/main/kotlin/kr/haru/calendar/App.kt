@@ -62,9 +62,10 @@ object Haru {
         alarmFile = JsonFile(File(dir, "alarm.json")); val a = alarmFile.read(); book = AlarmBook(a); if (a == null) saveBook()
         sync = Sync(store, { prefs.getString("auth", null)?.let(::JSONObject) }, { v -> prefs.edit(commit = true) { if (v == null) remove("auth") else putString("auth", v.toString()) } }, { emit("sync", it) })
         store.listeners.add { recs, local -> emit("recs", JSONArray(recs.map { it.json() })); touched(); if (local && !live) push() }
+        store.onWipe = { emit("reset", JSONArray(store.snapshot().values.map { it.json() })); touched() }
         touched()
     }
-    private fun defaults() = JSONObject("""{"theme":"system","weekStart":0,"view":"month","alarmOn":true,"style":"full","sound":"morning","volume":100,"vibrate":true,"vib":"basic","ringMin":3,"snoozeMin":5,"defAlarm":10,"defAllDay":-540,"widgetOpacity":88,"live":false,"asked":false}""")
+    private fun defaults() = JSONObject("""{"theme":"system","weekStart":0,"view":"month","alarmOn":true,"style":"full","sound":"morning","volume":80,"vibrate":true,"vib":"basic","ringMin":3,"snoozeMin":5,"defAlarm":10,"defAllDay":-540,"widgetOpacity":88,"live":false,"asked":false}""")
     fun emit(t: String, d: Any) { for (cb in ui) cb(t, d) }
 
     @Synchronized fun set(p: JSONObject) {
@@ -93,5 +94,5 @@ object Haru {
 
     fun signIn(mail: String, pw: String, create: Boolean) { val fresh = store.uid == null; sync.signIn(mail, pw, create); if (fresh) resetBook(); if (live) sync.start() else push() }
     fun auth(): JSONObject? = prefs.getString("auth", null)?.let(::JSONObject)
-    fun signOut() { sync.signOut(); synchronized(this) { book.snoozed = emptyList(); saveBook() }; emit("reset", JSONArray(store.snapshot().values.map { it.json() })); touched() }
+    fun signOut() { sync.signOut(); synchronized(this) { book.snoozed = emptyList(); saveBook() }; }
 }

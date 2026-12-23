@@ -19,7 +19,7 @@ export class Engine {
     this.store = new Store({ load: () => kv.get('data'), save: d => kv.set('data', d) }, seed);
     this.authCache = null;
     this.sync = new Sync({ store: this.store, fetch, authIO: { get: () => this.authCache, set: a => { this.authCache = a; kv.set('auth', a); } }, onStatus: s => this.emit('sync', s) });
-    this.store.on(recs => { this.emit('recs', recs); });
+    this.store.on((recs, _, reset) => { this.emit(reset ? 'reset' : 'recs', recs); });
   }
   on(cb) { this.subs.add(cb); return () => this.subs.delete(cb); }
   emit(type, data) { for (const cb of this.subs) cb(type, data); }

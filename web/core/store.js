@@ -26,7 +26,7 @@ export class Store {
   }
   save() { this.io.save(this.dump()); }
   on(cb) { this.subs.add(cb); return () => this.subs.delete(cb); }
-  emit(recs, local) { for (const cb of this.subs) cb(recs, local); }
+  emit(recs, local, reset) { for (const cb of this.subs) cb(recs, local, reset); }
 
   /** ops: [{ id, t, f:{필드:값} }] — 한 번에 저장되고 한 번만 알린다 */
   commit(ops) {
@@ -79,5 +79,5 @@ export class Store {
     this.dirty = new Set([...this.recs.values()].filter(r => Object.values(r.c).some(h => h.length > 9)).map(r => r.id));
     this.save();
   }
-  wipe() { this.reset(this.clock.node); this.save(); this.emit([...this.recs.values()], false); }
+  wipe() { this.reset(this.clock.node); this.save(); this.emit([...this.recs.values()], false, true); }
 }

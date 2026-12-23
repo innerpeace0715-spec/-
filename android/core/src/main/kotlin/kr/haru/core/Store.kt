@@ -92,7 +92,8 @@ class Store(private val file: JsonFile, private val seed: JSONArray) {
     @Synchronized fun forgetRev(id: String) { revs.remove(id) }
     fun heal(have: Set<String>) { synchronized(this) { for (id in revs.keys.toList()) if (id !in have) { revs.remove(id); if (id in recs) dirty.add(id) }; fullAt = System.currentTimeMillis() }; save() }
     fun bind(u: String) { synchronized(this) { if (uid == u) return; uid = u; revs.clear(); cursor = 0; fullAt = 0; dirty.clear(); for (r in recs.values) if (r.c.keys().asSequence().any { r.c.getString(it).length > 9 }) dirty.add(r.id) }; save() }
-    fun wipe() { synchronized(this) { reset() }; flush() }
+    fun wipe() { synchronized(this) { reset() }; flush(); onWipe() }
+    var onWipe: () -> Unit = {}
 
     companion object { private val io = Executors.newSingleThreadScheduledExecutor { Thread(it, "haru-save").apply { isDaemon = true } } }
 }

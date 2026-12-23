@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
     private fun take(i: Intent?) { val x = JSONObject(); for (k in listOf("id", "occ", "day", "add", "view")) i?.getStringExtra(k)?.let { x.put(k, it) }; if (x.length() > 0) link = x }
     private fun js(s: String) = runOnUiThread { web.evaluateJavascript(s, null) }
     private fun look() {
-        val t = Haru.settings.str("theme"); val dark = t == "dark" || t != "light" && resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val t = Haru.settings.str("theme"); val dark = t == "dark" || t != "light" && (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         root.setBackgroundColor(if (dark) Color.BLACK else 0xFFF2F3F7.toInt()); WindowCompat.getInsetsController(window, root).apply { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
         if (Build.VERSION.SDK_INT < 35) @Suppress("DEPRECATION") { window.statusBarColor = Color.TRANSPARENT; window.navigationBarColor = Color.TRANSPARENT }
     }
@@ -88,7 +88,8 @@ class MainActivity : ComponentActivity() {
     private fun platform() = Haru.emit("platform", info())
 
     private fun info(): JSONObject {
-        fun p(id: String, label: String, why: String, ok: Boolean) = JSONObject().put("id", id).put("label", label).put("why", why).put("ok", ok); val l = JSONArray()
+        fun p(id: String, label: String, why: String, ok: Boolean) = JSONObject().put("id", id).put("label", label).put("why", why).put("ok", ok)
+        val l = JSONArray()
         l.put(p("noti", "알림", "일정 알림을 표시합니다", getSystemService(NotificationManager::class.java).areNotificationsEnabled()))
         if (Build.VERSION.SDK_INT in 31..32) l.put(p("exact", "정확한 알람", "정한 시각에 정확히 울립니다", getSystemService(AlarmManager::class.java).canScheduleExactAlarms()))
         l.put(p("overlay", "다른 앱 위에 표시", "태블릿을 쓰는 중에도 화면 전체에 알림을 띄웁니다", Settings.canDrawOverlays(this@MainActivity)))

@@ -126,7 +126,7 @@ async function start() {
 
   let look = JSON.stringify(overlay()), auto = eng.settings.autostart;
   eng.on((t, d) => {
-    send(t, d); if (t === 'recs') tick();
+    send(t, d); if (t === 'recs' || t === 'reset') tick();
     if (t === 'settings') { applyWidget(); trayMenu(); const o = JSON.stringify(overlay()); if (o !== look) { look = o; main?.setTitleBarOverlay(overlay()); } if (auto !== d.autostart) { auto = d.autostart; autostart(); } }
   });
   nativeTheme.on('updated', () => { look = JSON.stringify(overlay()); main?.setTitleBarOverlay(overlay()); });

@@ -130,3 +130,8 @@ test('할 일 분류와 배치', () => {
   assert.deepEqual(lanes([{ s: 0, e: 3 }, { s: 1, e: 1 }, { s: 4, e: 9 }], 0).map(x => [x.a, x.b, x.l]), [[0, 3, 0], [1, 1, 1], [4, 6, 0]]);
   assert.deepEqual(columns([{ t0: 0, t1: 60 }, { t0: 30, t1: 90 }, { t0: 60, t1: 120 }, { t0: 200, t1: 260 }]).map(x => [x.col, x.cols]), [[0, 2], [1, 2], [0, 2], [0, 1]]);
 });
+test('로그아웃하면 화면에 초기화를 알린다', async () => {
+  const e = new Engine({ kv: { get: async () => null, set() {} }, seed: [{ id: 'cal-1', t: 'cal', f: {}, c: {} }], fetch, onRing() {}, onMissed() {} }); await e.init();
+  const got = []; e.on((t, d) => got.push([t, d.length])); e.store.commit([{ id: 'x', t: 'event', f: { title: 'x' } }]); await e.signOut();
+  assert.deepEqual(got.filter(x => x[0] === 'recs' || x[0] === 'reset'), [['recs', 1], ['reset', 1]]);
+});

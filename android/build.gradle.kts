@@ -1,1 +1,5 @@
-// 플러그인 버전은 settings.gradle.kts 에서 관리한다
+plugins {
+    kotlin("jvm") version "2.1.21" apply false
+    kotlin("android") version "2.1.21" apply false
+    id("com.android.application") version "8.11.1" apply false
+}
