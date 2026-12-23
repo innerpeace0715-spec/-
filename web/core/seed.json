@@ -1,0 +1,6 @@
+[
+  {"id":"cal-1","t":"cal","f":{"name":"내 일정","color":"#3e82f7","ord":1},"c":{"name":"0","color":"0","ord":"0"}},
+  {"id":"cal-2","t":"cal","f":{"name":"학교","color":"#12a37f","ord":2},"c":{"name":"0","color":"0","ord":"0"}},
+  {"id":"cal-3","t":"cal","f":{"name":"학원","color":"#f08c2e","ord":3},"c":{"name":"0","color":"0","ord":"0"}},
+  {"id":"cal-4","t":"cal","f":{"name":"개인","color":"#a566e8","ord":4},"c":{"name":"0","color":"0","ord":"0"}}
+]

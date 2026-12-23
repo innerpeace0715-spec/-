@@ -1,0 +1,30 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "users": {
+      "$uid": {
+        "link": {
+          "$linked": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "newData.isString() && newData.val().length < 40"
+          },
+          ".read": "auth != null && auth.uid === $uid"
+        },
+        "items": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".indexOn": ["srv"],
+          "$id": {
+            ".read": "auth != null && $id.beginsWith('gc-') && root.child('users').child($uid).child('link').child(auth.uid).exists()",
+            ".write": "auth != null && (auth.uid === $uid || ($id.beginsWith('gc-') && root.child('users').child($uid).child('link').child(auth.uid).exists())) && newData.exists() && newData.child('rev').val() === (data.exists() ? data.child('rev').val() + 1 : 1)",
+            ".validate": "newData.hasChildren(['d', 'rev', 'srv']) && $id.length <= 64",
+            "d": { ".validate": "newData.isString() && newData.val().length < 200000" },
+            "rev": { ".validate": "newData.isNumber()" },
+            "srv": { ".validate": "newData.val() === now" },
+            "$other": { ".validate": false }
+          }
+        }
+      }
+    }
+  }
+}

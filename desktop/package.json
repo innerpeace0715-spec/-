@@ -1,0 +1,22 @@
+{
+  "name": "haru-calendar",
+  "productName": "하루캘린더",
+  "version": "1.0.0",
+  "description": "PC·노트북·갤럭시탭이 함께 쓰는 캘린더",
+  "author": "haru",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": { "start": "electron .", "dist": "electron-builder --win --x64 --publish never" },
+  "dependencies": { "koffi": "3.5.1" },
+  "devDependencies": { "electron": "45.8.2", "electron-builder": "26.18.0" },
+  "build": {
+    "appId": "kr.haru.calendar",
+    "artifactName": "HaruCalendar-Setup-${version}.${ext}",
+    "files": ["*.mjs", "*.cjs", "icon.png", { "from": "../web", "to": "web" }],
+    "asarUnpack": ["**/node_modules/koffi/**", "**/node_modules/@koromix/**"],
+    "electronLanguages": ["ko", "en-US"],
+    "win": { "target": "nsis", "icon": "icon.png", "signAndEditExecutable": true },
+    "nsis": { "oneClick": true, "perMachine": false, "createDesktopShortcut": true, "shortcutName": "하루캘린더", "runAfterFinish": true }
+  }
+}

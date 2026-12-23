@@ -1,0 +1,11 @@
+{
+  "name": "haru-calendar",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "TZ=Asia/Seoul node --test tests/*.test.mjs",
+    "emulators": "firebase emulators:start --only auth,database --project demo-haru --config firebase/firebase.json",
+    "test:sync": "firebase emulators:exec --only auth,database --project demo-haru --config firebase/firebase.json \"node --test tests/sync.emu.mjs\"",
+    "web": "node tests/serve.mjs"
+  }
+}

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+build/
+.gradle/
+.kotlin/
+local.properties
+*.log
+*.keystore
+android/app/src/main/assets/
+android/keystore.properties
