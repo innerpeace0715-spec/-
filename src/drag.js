@@ -26,6 +26,7 @@ export function toLines(items) {
  */
 export function readOrder(lines) {
   if (lines.length < 6) return null;
+  lines = gutters(lines);
   let split = false;
   const med = (l) => l.sort((a, b) => a - b)[l.length >> 1];
   const cy = (l) => (l.y0 + l.y1) / 2;
@@ -48,7 +49,7 @@ export function readOrder(lines) {
       let n = 0;
       for (const b of bands) {
         trim(b, h);
-        b.two = isTwo(b.L, b.R, h);
+        b.two = isTwo(b.L, b.R, h) && mixed(b.L, b.R);
         if (b.two) n += b.L.length + b.R.length;
       }
       if (n && (!best || n > best.n)) best = { n, X, bands };
@@ -66,6 +67,12 @@ export function readOrder(lines) {
     });
     return out;
   };
+  /** 두 무리가 한 줄씩 번갈아 적혀 있는가. 표의 칸이나 이미 단 차례로 적힌 글은 몇 줄씩 이어져 있으므로 건드리지 않는다. */
+  function mixed(L, R) {
+    const l = new Set(L), seq = [...L, ...R].sort((p, q) => order.get(p) - order.get(q)).map((x) => l.has(x));
+    let n = 0; for (let i = 1; i < seq.length; i++) if (seq[i] !== seq[i - 1]) n++;
+    return n >= 1.2 * Math.min(L.length, R.length);
+  }
   /** 두 단의 위아래로 떨어져 홀로 있는 줄(머리말·쪽 번호)을 떼어 둔다. */
   function trim(b, h) {
     b.head = []; b.foot = [];
@@ -76,17 +83,54 @@ export function readOrder(lines) {
   /** 두 무리가 나란한 두 단인가: 둘 다 글줄다운 너비의 줄이 셋 이상이고, 사이가 벌어져 있고, 높이가 겹친다. */
   function isTwo(L, R, h) {
     if (L.length < 3 || R.length < 3) return false;
-    const long = (g) => { const w = Math.max(...g.map((l) => l.x1 - l.x0)); return w >= h * 9 && g.filter((l) => l.x1 - l.x0 >= Math.max(h * 5, w * 0.45)).length >= Math.max(3, g.length * 0.5); };
+    const long = (g) => { const w = Math.max(...g.map((l) => l.x1 - l.x0)); return w >= h * 9 && g.filter((l) => l.x1 - l.x0 >= Math.max(h * 5, w * 0.6)).length >= Math.max(3, g.length * 0.6); };   // 글줄은 거의 단 너비를 채운다
     if (!long(L) || !long(R)) return false;
-    if (Math.min(...R.map((l) => l.x0)) - Math.max(...L.map((l) => l.x1)) < h * 0.6) return false;
+    const gap = Math.min(...R.map((l) => l.x0)) - Math.max(...L.map((l) => l.x1)), wide = (g) => Math.max(...g.map((l) => l.x1 - l.x0));
+    if (gap < h * 0.4 || gap > Math.max(h * 5, 0.55 * Math.min(wide(L), wide(R)))) return false;   // 너무 멀면 성긴 표다
     const span = (g) => [Math.min(...g.map((l) => l.y0)), Math.max(...g.map((l) => l.y1))], [a, b] = span(L), [c, d] = span(R);
     if (Math.min(b, d) - Math.max(a, c) < Math.min(b - a, d - c) * 0.5) return false;
     // 줄 사이가 성긴 것은 단이 아니라 표나 보기 목록이다
     const tight = (g) => { const y = g.map((l) => l.y0).sort((p, q) => p - q), s = []; for (let i = 1; i < y.length; i++) if (y[i] - y[i - 1] > h * 0.5) s.push(y[i] - y[i - 1]); return !s.length || med(s) < h * 3.2; };
     return tight(L) && tight(R);
   }
+  const order = new Map(lines.map((l, i) => [l, i]));
   const out = go(lines, 0);
   return split ? out : null;
+}
+
+/** 단 사이가 좁아 한 줄로 묶인 줄들을 나눈다: 같은 자리에 빈틈이 있는 줄이 많으면 그 자리가 단 사이다. */
+function gutters(lines) {
+  for (let round = 0; round < 3; round++) {
+    const gaps = [];
+    for (const l of lines) {
+      const it = [...l.items].sort((a, b) => a.x - b.x); let end = it[0].x + it[0].w;
+      for (let i = 1; i < it.length; i++) { if (it[i].x - end > it[i].h * 0.45) gaps.push({ l, a: end, b: it[i].x }); end = Math.max(end, it[i].x + it[i].w); }
+    }
+    if (!gaps.length) return lines;
+    // 이미 나뉘어 있는 이웃 줄 사이의 틈도 근거로 센다
+    for (const l of lines) {
+      let r = null; for (const o of lines) if (o.x0 > l.x1 && Math.min(o.y1, l.y1) - Math.max(o.y0, l.y0) > (l.y1 - l.y0) * 0.5 && (!r || o.x0 < r.x0)) r = o;
+      if (r) gaps.push({ l: null, a: l.x1, b: r.x0 });
+    }
+    if (gaps.length < 5) return lines;
+    let best = null;
+    const tried = new Set();
+    for (const g of gaps) {
+      if (!g.l) continue;
+      const x = (g.a + g.b) / 2, k = Math.round(x / 3); if (tried.has(k) || tried.size > 400) continue; tried.add(k);
+      const at = gaps.filter((q) => q.a < x && q.b > x), own = new Set(at.filter((q) => q.l).map((q) => q.l));
+      if (at.length < 5 || (best && at.length <= best.n)) continue;
+      const across = lines.filter((l) => l.x0 < x && l.x1 > x && !own.has(l)).length;
+      if (at.length < across * 2) continue;
+      // 양쪽 모두 글줄다운 너비여야 단이다(줄 끝 낱말 앞의 빈틈이 우연히 겹친 것이 아니라)
+      const mid = (f) => { const v = [...own].map(f).sort((p, q) => p - q); return v[v.length >> 1]; };
+      if (mid((l) => Math.min(x - l.x0, l.x1 - x) / (l.y1 - l.y0)) > 7) best = { x, own, n: at.length };
+    }
+    if (!best) return lines;
+    const part = (items) => ({ items, x0: Math.min(...items.map((i) => i.x)), x1: Math.max(...items.map((i) => i.x + i.w)), y0: Math.min(...items.map((i) => i.y)), y1: Math.max(...items.map((i) => i.y + i.h)) });
+    lines = lines.flatMap((l) => (best.own.has(l) ? [part(l.items.filter((i) => i.x < best.x)), part(l.items.filter((i) => i.x >= best.x))] : [l]));
+  }
+  return lines;
 }
 
 /** 줄에서 가로로 가장 가까운 조각과 거리 */

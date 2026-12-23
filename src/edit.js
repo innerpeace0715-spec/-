@@ -178,6 +178,8 @@ function writeXml(x, src) {
  * 문단 하나의 글자를 새 내용으로 바꾼다. parts는 문단을 차례로 훑은 조각들: { t: 글자, set(글자) }, { ch: "\t"나 "\n", el }(탭·줄바꿈 표시), { o: 번호, el }(그림 등).
  * 남은 글자는 원래 조각(서식)에 그대로 두고, 새 글자는 바로 앞 글자의 서식을 따른다.
  */
+let left = 0;   // 화면에서 지웠지만 문서에는 남긴 그림·수식·각주의 수(저장할 때 알려 준다)
+const leftNote = () => (left ? "지운 그림·수식·각주 등은 저장한 파일에 그대로 남아 있습니다. 글자만 고칠 수 있습니다." : undefined);
 function applyPara(fmt, p, parts, tokens) {
   const own = [], a = [];   // own: 낱글자 → 조각 번호
   const word = (q) => q.t !== undefined;
@@ -188,7 +190,7 @@ function applyPara(fmt, p, parts, tokens) {
   for (const [op, v] of diff(a, tokens)) {
     if (op !== "ins") {
       const i = own[v]; last = i;
-      if (!word(parts[i])) { if (op === "del" && parts[i].ch) dead.add(i); }   // 그림 등은 지우지 않는다
+      if (!word(parts[i])) { if (op === "del") { if (parts[i].ch) dead.add(i); else left++; } }   // 그림 등은 지우지 않는다
       else if (op === "keep") text[i] += a[v];
       continue;
     }
@@ -199,7 +201,7 @@ function applyPara(fmt, p, parts, tokens) {
     const e = extra.find((x) => x[0] === last);
     if (e) e[1] += v; else extra.push([last, v]);
   }
-  for (const [i, t] of extra) fmt.addText(p, i >= 0 ? parts[i] : null, t);
+  for (const [i, t] of extra) fmt.addText(p, i >= 0 ? parts[i] : null, t, parts[0]);
   parts.forEach((q, i) => { if (word(q)) { if (text[i] !== q.t) q.set(text[i]); } else if (dead.has(i)) q.el.remove(); });
 }
 /** 문단 안의 "\n"마다 문단을 나눈다. 속성(props)은 양쪽에 모두 남긴다. */
@@ -248,7 +250,7 @@ async function xmlDoc(bytes, F) {
     html: `<div class="sheet">${html}</div>`,
     start(d) { begin(d, first, group); },
     async save(d) {
-      const { now, join } = changes(d, first), out = new Map();
+      const { now, join } = changes(d, first), out = new Map(); left = 0;
       for (const part of parts) {
         const x = parseXml(part.src), list = [];
         F.walk(x, (p) => list.push(p));
@@ -267,7 +269,7 @@ async function xmlDoc(bytes, F) {
         if (touched) out.set(part.name, writeXml(x, part.src));
       }
       if (out.size && zip.has("Preview/PrvText.txt")) out.set("Preview/PrvText.txt", utf8(summary(d)));
-      return { bytes: await zip.build(out) };
+      return { bytes: await zip.build(out), note: leftNote() };
     },
   };
 }
@@ -603,11 +605,13 @@ const HWPX = {
     }
     return out;
   },
-  addText(p, after, t) {
+  addText(p, after, t, first) {
     const d = p.ownerDocument, ns = p.namespaceURI, pre = p.prefix ? p.prefix + ":" : "";
+    if (!after && first && L(first.el.parentNode) === "t") return first.el.before(d.createTextNode(t));
     if (after && L(after.el.parentNode) === "t") return after.el.after(d.createTextNode(t));
     const tx = d.createElementNS(ns, pre + "t"); tx.textContent = t;
     if (after) return after.el.after(tx);
+    if (first) return first.el.before(tx);   // 그림·수식으로 시작하는 문단의 맨 앞
     let r = kids(p, "run").pop();
     if (!r) { r = d.createElementNS(ns, pre + "run"); r.setAttribute("charPrIDRef", "0"); p.prepend(r); }
     r.append(tx);
@@ -670,7 +674,7 @@ const ODF = {
     } };
     go(p); return out;
   },
-  addText(p, after, t) { const n = p.ownerDocument.createTextNode(t); if (after) after.el.after(n); else p.append(n); },
+  addText(p, after, t, first) { const n = p.ownerDocument.createTextNode(t); if (after) after.el.after(n); else if (first) first.el.before(n); else p.append(n); },
   /** 잇단 빈칸과 탭은 ODF 규칙대로 따로 적는다(그냥 두면 하나로 합쳐진다). */
   finish(p) {
     p.normalize();
@@ -870,7 +874,7 @@ async function hwpDoc(bytes) {
     kind: "paper", css: PAPER_CSS, hint: HINT + " 표와 그림은 그대로 둡니다.", html: `<div class="sheet">${html}</div>`,
     start(d) { const group = []; secs.forEach((sec, i) => sec.paras.forEach((q) => (group[q.id] = i + "/" + q.box))); begin(d, first, group); },
     async save(d) {
-      const { now, join } = changes(d, first), out = new Map();
+      const { now, join } = changes(d, first), out = new Map(); left = 0;
       for (const sec of secs) {
         if (!sec.paras.some((x) => now.has(x.id) || join.has(x.id))) continue;
         const rs = sec.rs.map((r) => ({ ...r })), swap = new Map();   // 문단 머리 자리 → 새 기록 묶음들(문단을 나눴으면 여럿)
@@ -909,7 +913,7 @@ async function hwpDoc(bytes) {
       }
       if (!out.size) return { bytes: bytes.slice() };
       if (cfb.has("PrvText")) { const t = summary(d), b = new Uint8Array(t.length * 2); for (let i = 0; i < t.length; i++) view(b).setUint16(i * 2, t.charCodeAt(i), true); out.set("PrvText", b); }
-      return { bytes: cfb.build(out) };
+      return { bytes: cfb.build(out), note: leftNote() };
     },
   };
 
@@ -932,6 +936,7 @@ async function hwpDoc(bytes) {
         seq.push({ w: [...v].flatMap((c) => Array.from({ length: c.length }, (_, i) => c.charCodeAt(i))), shape: cur }); continue;
       }
       const u = us[v]; cur = u.s;
+      if (op === "del" && u.o !== undefined && !u.raw) left++;
       if (op === "del" && (u.o === undefined || u.raw)) continue;   // 표·그림 등은 지우지 않는다
       seq.push({ w: Array.from({ length: u.w }, (_, i) => u.src.getUint16((u.at + i) * 2, true)), shape: u.s, code: u.code, c: u.c, at: u.at, q: u.q });
     }

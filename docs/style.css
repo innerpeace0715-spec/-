@@ -383,9 +383,9 @@ body.memo #start, body.memo #info { right: var(--memo); }
   user-select: text; cursor: text; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; font-size: 14px; line-height: 1.65; caret-color: var(--accent);
 }
 #memoEd:focus { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
-#memoEd:empty::before { content: attr(data-hint); color: var(--text2); pointer-events: none; }
+#memoEd.none::before { content: attr(data-hint); float: left; height: 0; color: var(--text2); pointer-events: none; }
 #memoEd img { max-width: 100%; height: auto; border-radius: 6px; vertical-align: top; }
-#memoEd table { border-collapse: collapse; margin: 4px 0; font-size: 13px; line-height: 1.45; } #memoEd td, #memoEd th { border: 1px solid var(--line); padding: 3px 8px; min-width: 24px; vertical-align: top; }
+#memoEd table { border-collapse: collapse; margin: 4px 0; font-size: 13px; line-height: 1.45; } #memoEd td, #memoEd th { border: 1px solid var(--line); padding: 3px 8px; min-width: 24px; vertical-align: top; overflow-wrap: normal; word-break: keep-all; }
 #memoEd ul, #memoEd ol { margin: 2px 0; padding-left: 22px; } #memoEd hr { border: 0; border-top: 1px solid var(--line); }
 #memoEd .src { color: var(--text2); font-size: 12px; }
 #memoFoot, #memoGone { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px 8px 16px; color: var(--text2); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -606,6 +606,8 @@ dialog.keys .krowend .knote { flex: 1; }
 @media (max-width: 1080px) { #btnPrint { display: none; } #colors { gap: 4px; padding: 3px 6px; } #bar { gap: 6px; padding: 0 8px; } }
 @media (max-width: 990px) { #zoomSeg .ib { display: none; } }
 @media (max-width: 860px) {   /* 좁은 창: 문서를 밀지 않고 위에 겹친다 */
-  body.memo { --memo: 0px; } #memo { width: min(var(--memow, 340px), calc(100% - 20px)); background: linear-gradient(180deg, var(--sheen), transparent 46%), var(--glass-strong); }
+  body.memo { --memo: 0px; } body.memo #start { right: calc(var(--memow, 340px) + 10px); padding-left: 12px; padding-right: 12px; }
+  body.memo #find { right: auto; left: 10px; max-width: calc(100% - 30px - var(--memow, 340px)); } body.memo #findInput { flex: 1 1 80px; width: 80px; min-width: 60px; } body.memo #findCount { min-width: 40px; }
+  #memo { width: min(var(--memow, 340px), calc(100% - 20px)); background: linear-gradient(180deg, var(--sheen), transparent 46%), var(--glass-strong); }
 }
 @media (prefers-reduced-motion: reduce) { *, body::before { transition: none !important; animation: none !important; } }
