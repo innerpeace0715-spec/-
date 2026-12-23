@@ -55,6 +55,20 @@ fn read_head(path: String, len: u64) -> Result<Response, String> {
     Ok(Response::new(buf))
 }
 
+/// 폴더 안의 파일 이름들(앞뒤 파일로 넘기기용). 숨김·시스템 파일과 폴더는 뺀다.
+#[tauri::command(async)]
+fn list_dir(path: String) -> Result<Vec<String>, String> {
+    let rd = std::fs::read_dir(&path).map_err(|e| format!("{path}: {e}"))?;
+    Ok(rd.flatten().take(20_000).filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()) && !hidden(e)).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+}
+#[cfg(windows)]
+fn hidden(e: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    e.metadata().is_ok_and(|m| m.file_attributes() & 0x6 != 0)   // HIDDEN | SYSTEM
+}
+#[cfg(not(windows))]
+fn hidden(e: &std::fs::DirEntry) -> bool { e.file_name().to_string_lossy().starts_with('.') }
+
 /// 파일·폴더 정보: 크기, 수정한 때(밀리초), 폴더인가, 폴더면 들어 있는 항목 수.
 #[tauri::command(async)]
 fn file_info(path: String) -> Result<serde_json::Value, String> {
@@ -696,7 +710,7 @@ fn main() {
             Some(vec!["--hidden"]),
         ))
         .invoke_handler(tauri::generate_handler![
-            read_file, read_head, file_info, write_file, resume_set, resume_get, resume_clear, media_frame, media_frame_png, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
+            read_file, read_head, file_info, list_dir, write_file, resume_set, resume_get, resume_clear, media_frame, media_frame_png, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
             peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, archive_open, archive_unpack, copy_file, main_show, main_hide, set_dirty, media_read, media_log, save_dir
         ])
         .setup(|app| {

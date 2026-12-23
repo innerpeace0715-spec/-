@@ -180,7 +180,7 @@ body.empty #opts, body.info #opts { display: none; }
 
 /* ── 본문: 쪽들이 도구 막대 아래로 흘러 지나간다 ── */
 #body { position: absolute; inset: 0; z-index: 1; }
-#viewer { position: absolute; inset: 0; overflow: auto; }
+#viewer { position: absolute; inset: 0; overflow: auto; overflow-anchor: none; }   /* 쪽 크기가 바뀔 때 보던 자리는 app.js가 지킨다 */
 body:not(.noside):not(.empty) #viewer { padding-left: 176px; }
 #pages {
   display: flex; flex-direction: column; align-items: center; gap: 18px;
@@ -189,10 +189,11 @@ body:not(.noside):not(.empty) #viewer { padding-left: 176px; }
 .page { position: relative; background: #fff; box-shadow: var(--paper-shadow); border-radius: 4px; flex: none; }
 .page canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; border-radius: 4px; }
 .page canvas.ov { touch-action: none; }
+.page canvas.live { inset: auto; pointer-events: none; border-radius: 0; }
 body[data-tool="hand"] .page canvas.ov { pointer-events: none; }
 body[data-tool="pen"] .page canvas.ov, body[data-tool="hl"] .page canvas.ov, body[data-tool="region"] .page canvas.ov { cursor: crosshair; }
 body[data-tool="eraser"] .page canvas.ov { cursor: cell; }
-body[data-tool="text"] .page canvas.ov { cursor: text; }
+body[data-tool="text"] .page canvas.ov, body[data-tool="edit"] .page canvas.ov { cursor: text; }
 body[data-tool="sign"] .page canvas.ov { cursor: copy; }
 .page textarea {
   position: absolute; margin: 0; padding: 0; border: 0; outline: 1px dashed #007aff; outline-offset: 3px;
@@ -202,11 +203,18 @@ body[data-tool="sign"] .page canvas.ov { cursor: copy; }
 
 /* 글자 층: 층 전체를 반투명으로 두어 겹친 조각의 선택 색이 진해지지 않게 한다 */
 .textLayer { position: absolute; inset: 0; overflow: clip; line-height: 1; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; user-select: text; opacity: .3; }
+.textLayer[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.textLayer[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.textLayer[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
 .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
 .textLayer span.markedContent { top: 0; height: 0; }
 .textLayer ::selection { background: #007aff; }
 .textLayer br::selection { background: transparent; }
-.textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+/* 끌기: 커서는 drag.js가 글자 가까이인지 빈 곳인지에 따라 정한다 */
+body[data-tool="hand"] #viewer, body[data-tool="hand"] #viewer .textLayer :is(span, br) { cursor: var(--cur, default); }
+#viewer.panning, #viewer.panning * , body.space #viewer * { cursor: grabbing !important; }
+body.space #viewer:not(.panning) * { cursor: grab !important; }
+#viewer.selecting, #viewer.selecting * { cursor: text !important; }
 
 /* 축소판: 떠 있는 유리판 */
 #side {
@@ -223,6 +231,18 @@ body.noside #side, body.empty #side { display: none; }
 .thumb canvas { display: block; background: #fff; border-radius: 4px; box-shadow: 0 2px 8px rgba(0, 0, 0, .16); outline: 2px solid transparent; outline-offset: 2px; }
 .thumb.on { color: var(--accent); font-weight: 600; }
 .thumb.on canvas { outline-color: var(--accent); }
+.thumb.lift { opacity: .45; }
+.dropbar { position: absolute; left: 14px; right: 14px; height: 3px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+#sideTabs { flex: none; margin: 0 10px 2px; align-self: stretch; }
+#sideTabs .tb { flex: 1; min-width: 0; height: 26px; padding: 0; font-size: 12.5px; }
+#sideTabs .tb.on { background: var(--lens); box-shadow: 0 1px 4px rgba(0, 0, 0, .14); font-weight: 600; }
+#outline { display: none; align-self: stretch; padding: 0 6px; }
+#side.toc .thumb { display: none; } #side.toc #outline { display: block; }
+.ol { display: block; width: 100%; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 12.5px; line-height: 1.35; text-align: left; padding: 6px 8px 6px 10px; border-radius: 9px; cursor: default; word-break: break-word; }
+.ol:hover { background: var(--hover); }
+#pageInfo { cursor: default; } #pageInfo:hover { color: var(--accent); }
+body.docedit #btnDown, body.docedit #btnPrint { display: none; }
+.page textarea.line { outline-offset: 1px; }
 
 /* 문서(HTML)와 동영상 */
 #frame, #media { display: none; position: absolute; left: 10px; top: 74px; width: calc(100% - 20px); height: calc(100% - 84px); border: 0; border-radius: 16px; overflow: hidden; box-shadow: var(--paper-shadow); }
@@ -333,7 +353,7 @@ body[data-kind="html"] #viewer, body[data-kind="media"] #viewer,
 body[data-kind="html"] #side, body[data-kind="media"] #side { display: none; }
 body.peek #markup,
 body[data-kind="html"] #btnSide,
-body[data-kind="html"] #btnSave, body.peek #btnSave, body.peek #btnKeys { visibility: hidden; }
+body[data-kind="html"]:not(.docedit) #btnSave, body.peek #btnSave, body.peek #btnKeys { visibility: hidden; }
 /* 동영상·소리: 문서용 단추(펜·찾기·인쇄·확대·축소판·저장)는 자리째 뺀다 */
 body[data-kind="media"] #markup, body[data-kind="media"] #btnSide, body[data-kind="media"] #btnSave,
 body[data-kind="media"] #btnFind, body[data-kind="media"] #btnPrint, body[data-kind="media"] #zoomSeg { display: none; }
@@ -460,7 +480,7 @@ body.peek #info .card { padding: 28px 24px 22px; }
 /* 다른 창에서 넘겨받은 파일을 여는 동안: 시작 화면을 비추지 않는다 */
 body.opening #start { visibility: hidden; }
 /* 내려받기 메뉴 */
-#downMenu { position: fixed; z-index: 75; min-width: 236px; max-width: 340px; padding: 6px; border-radius: 16px; display: flex; flex-direction: column; animation: optsin .28s var(--spring) both; }
+#downMenu { background: linear-gradient(180deg, var(--sheen), transparent 46%), var(--glass-strong); position: fixed; z-index: 75; min-width: 236px; max-width: 340px; padding: 6px; border-radius: 16px; display: flex; flex-direction: column; animation: optsin .28s var(--spring) both; }
 #downMenu[hidden] { display: none; }
 #downMenu button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 8px 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 #downMenu button small { color: var(--text2); font-size: 11.5px; }

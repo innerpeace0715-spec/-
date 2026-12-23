@@ -90,13 +90,15 @@ export async function fileFromHandle(handle) {
 }
 
 /** 내려받기: 저장 창(있으면) 또는 브라우저 내려받기 */
-export async function saveBlob(blob, name) {
+/** avoid: 원본 파일의 자리. 여기에는 덮어쓰지 않는다. */
+export async function saveBlob(blob, name, avoid = null) {
   if (window.showSaveFilePicker) {
     const ext = name.includes(".") ? name.slice(name.lastIndexOf(".")) : "";
     let h;
     try {
       h = await window.showSaveFilePicker({ suggestedName: name, ...(ext ? { types: [{ description: ext.slice(1).toUpperCase(), accept: { [blob.type || "application/octet-stream"]: [ext] } }] } : {}) });
     } catch (e) { if (e?.name === "AbortError") return null; throw e; }
+    if (avoid && (await h.isSameEntry(avoid).catch(() => false))) throw new Error("원본에는 덮어쓰지 않습니다. 다른 이름으로 저장해 주세요.");
     const w = await h.createWritable();
     await w.write(blob); await w.close();
     return h.name;
