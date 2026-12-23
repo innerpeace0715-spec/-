@@ -2,7 +2,8 @@
 import * as pdfjs from "./vendor/pdf.min.js";
 import { readZip, looksHevc, recentHandles, rememberHandle, forgetHandle, fileFromHandle, saveBlob } from "./web.js";
 import { installDrag, toLines } from "./drag.js";
-import { toHtml, sanitize, FRAME_CSS, OFFICE_EXT, HTML_EXT, TEXT_EXT, kindName, looksText } from "./docs.js";
+import { installMemo } from "./memo.js";
+import { toHtml, sanitize, FRAME_CSS, OFFICE_EXT, HTML_EXT, TEXT_EXT, kindName, looksText, lib as loadLib } from "./docs.js";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.js", import.meta.url).href;
 const VENDOR = new URL("./vendor/", import.meta.url).href;
@@ -62,6 +63,7 @@ const SHORTCUTS = {
   zoomIn: ["view", "확대", "C-Equal"], zoomOut: ["view", "축소", "C-Minus"], fit: ["view", "너비 맞춤", "C-Digit0"], actual: ["view", "실제 크기", "C-Digit1"],
   full: ["view", "전체 화면", "F11"], side: ["view", "사이드바", "C-KeyB"], goto: ["view", "쪽 번호로 가기", "C-KeyG"],
   undo: ["edit", "실행 취소", "C-KeyZ"], redo: ["edit", "다시 실행", "C-KeyY"], find: ["edit", "찾기", "C-KeyF"],
+  memo: ["edit", "메모장 열기·닫기", "C-KeyE"], memoAdd: ["edit", "고른 글을 메모장에 담기", "CS-KeyE"],
   findNext: ["edit", "다음 찾기", "F3"], findPrev: ["edit", "이전 찾기", "S-F3"], ocr: ["edit", "텍스트 인식", "C-KeyR"],
   hand: ["tool", "선택", "KeyV"], pen: ["tool", "펜", "KeyP"], hl: ["tool", "형광펜", "KeyH"], eraser: ["tool", "지우개", "KeyE"],
   text: ["tool", "텍스트", "KeyT"], edit: ["tool", "내용 고치기", "KeyD"], sign: ["tool", "서명", "KeyG"], region: ["tool", "서클 투 서치", "KeyQ"],
@@ -469,13 +471,13 @@ function downItems() {
   return items;
 }
 /** 메뉴를 띄운다. at: 단추(가운데 아래) 또는 {x, y}(그 자리). 항목 null은 구분선. */
-function openMenu(items, at) {
+function openMenu(items, at, none = "내려받을 수 있는 것이 없습니다.") {
   const m = $("downMenu");
   m.replaceChildren(...(items.some(Boolean) ? items.map((it) => {
     if (!it) return el("hr");
     const [t, sub, f] = it;
     const b = el("button", { role: "menuitem" }); b.append(t); if (sub) b.append(el("small", {}, sub)); b.onclick = () => { m.hidden = true; f(); }; return b;
-  }) : [el("div", { className: "empty" }, "내려받을 수 있는 것이 없습니다.")]));
+  }) : [el("div", { className: "empty" }, none)]));
   m.hidden = false;
   let x, y;
   if (at instanceof Element) { const r = at.getBoundingClientRect(); y = r.bottom + 8; x = r.left + r.width / 2 - m.offsetWidth / 2; }
@@ -790,7 +792,8 @@ async function openHtml(bytes, ext, name, path, seq = ++openSeq, noteOverride = 
     frame.contentWindow.addEventListener("scroll", () => keepPos());
     frame.contentWindow.addEventListener("keydown", onKey);
     frame.contentDocument.addEventListener("click", (e) => e.target.closest?.("a") && e.preventDefault());
-    frame.contentDocument.addEventListener("contextmenu", (e) => e.preventDefault());
+    frame.contentDocument.addEventListener("contextmenu", (e) => { e.preventDefault(); frameMenu(e); });
+    frame.contentDocument.addEventListener("paste", (e) => !PEEK && memo.pasteFromDoc(e));
   };
   if (note && !PEEK) toast(note, noteMs); else $("toast").hidden = true;
 }
@@ -1426,6 +1429,7 @@ async function buildTextLayer(p) {
       await ensurePage(p);
       await new pdfjs.TextLayer({ textContentSource: await p.pdfPage.getTextContent(), container: div, viewport: p.vp }).render();
     }
+    dragger.arrange(p);
   } catch {}
 }
 
@@ -2286,11 +2290,55 @@ async function insertFiles(p) {
   gotoPage(S.pages.indexOf(made[0]));
   toast(`${add.length}쪽을 끼워 넣었습니다.${bad.length ? ` 열지 못한 파일: ${bad.join(", ")}` : ""}`, 4000);
 }
+/** 한글·Word 등 틀 안의 문서에서 글을 고르고 오른쪽 클릭한 메뉴 */
+function frameMenu(e) {
+  const text = frame.contentDocument.getSelection().toString().trim();
+  if (PEEK || !text) return;
+  const r = frame.getBoundingClientRect(), k = (a) => (S.akeys[a] ? comboName(S.akeys[a]) : "");
+  closePopups("down");
+  openMenu([["메모장에 담기", k("memoAdd"), () => memo.add()], ["글자 복사", "Ctrl + C", () => { frame.contentDocument.execCommand("copy"); toast("복사됨", 1200); }]], { x: r.left + e.clientX, y: r.top + e.clientY });
+}
+/** 메모장에 담을 글: 서클 투 서치 결과, 쪽에서 고른 글, 틀 안에서 고른 글 */
+function pickedText() {
+  const src = () => S.name || "문서";
+  const g = frame.contentDocument?.getSelection();
+  if (S.kind === "html" && g?.rangeCount && !g.isCollapsed) { const d = document.createElement("div"); for (let i = 0; i < g.rangeCount; i++) d.append(g.getRangeAt(i).cloneContents()); return { text: g.toString(), html: d.querySelector("td") ? (d.querySelector("table") ? d.innerHTML : `<table>${d.innerHTML}</table>`) : "", src: src() }; }
+  const s = getSelection(), text = s.anchorNode && pagesEl.contains(s.anchorNode) ? dragger.selectedText() : "";
+  if (text.trim()) {
+    const r = s.getRangeAt(0), on = S.pages.filter((p) => p.tl && r.intersectsNode(p.tl)).map((p) => p.i + 1);
+    return { text, src: src() + (S.kind === "pdf" && on.length ? `, ${on.length > 1 ? on[0] + "~" + on.at(-1) : on[0]}쪽` : "") };
+  }
+  if (!$("region").hidden && $("regionText").value.trim()) return { text: $("regionText").value, src: src() + (S.pages.length > 1 && regionPage ? `, ${regionPage.i + 1}쪽` : "") };
+  return null;
+}
+/** 글을 텍스트 파일로 저장한다. */
+async function saveText(text, name) {
+  const bytes = new TextEncoder().encode("\ufeff" + text);
+  try {
+    if (!T) { const n = await saveBlob(new Blob([bytes], { type: "text/plain" }), name + ".txt"); if (n) toast(`‘${n}’에 저장했습니다.`, 3200); return; }
+    const own = await T.core.invoke("save_dir").catch(() => "");
+    const to = await T.dialog.save({ defaultPath: (own ? own.replace(/[\\/]?$/, "\\") : "") + name + ".txt", filters: [{ name: "TXT", extensions: ["txt"] }] });
+    if (!to) return;
+    if (samePath(to, S.path)) return toast("지금 연 문서에는 덮어쓰지 않습니다. 다른 이름으로 저장해 주세요.", 4000);
+    await T.core.invoke("write_file", bytes, { headers: { "x-path": encodeURIComponent(to) } });
+    toast(`‘${baseName(to)}’에 저장했습니다.`, 3200);
+  } catch (e) { toast(`저장할 수 없습니다. (${e?.message ?? e})`, 5000); }
+}
+/** 메모장을 열고 닫으면 문서 자리가 달라진다: 너비에 맞춰 보던 쪽은 새 너비에 맞추고, 닫으면 되돌린다. */
+let memoZoom = null;
+function memoLayout() {
+  placeIndicator();
+  if (!S.pages.length) return;
+  const f = fitZoom(), z = S.zoom;
+  if (memo?.isOpen === false || !document.body.classList.contains("memo")) { if (memoZoom && Math.abs(memoZoom.to - z) < 1e-3 && memoZoom.token === S.docToken) setZoom(memoZoom.from); memoZoom = null; }
+  else if (z > f) { const from = memoZoom && Math.abs(memoZoom.to - z) < 1e-3 ? memoZoom.from : z; setZoom(f); memoZoom = { from, to: S.zoom, token: S.docToken }; }
+  else if (memoZoom && Math.abs(memoZoom.to - z) < 1e-3) { setZoom(Math.min(memoZoom.from, f)); memoZoom.to = S.zoom; }
+}
 /** 쪽(또는 축소판)에서 오른쪽 클릭한 메뉴 */
 function pageMenu(p, at, e) {
   const k = (a) => (S.akeys[a] ? comboName(S.akeys[a]) : ""), items = [];
   const text = dragger.selectedText().trim();
-  if (text) items.push(["글자 복사", "Ctrl + C", () => navigator.clipboard.writeText(text).then(() => toast("복사됨", 1200), () => toast("복사할 수 없습니다."))], ["웹에서 검색", text.length > 24 ? text.slice(0, 24) + "…" : text, () => openExternal("https://www.google.com/search?q=" + encodeURIComponent(text.slice(0, 300)))], null);
+  if (text) items.push(["메모장에 담기", k("memoAdd"), () => memo.add()], ["글자 복사", "Ctrl + C", () => navigator.clipboard.writeText(text).then(() => toast("복사됨", 1200), () => toast("복사할 수 없습니다."))], ["웹에서 검색", text.length > 24 ? text.slice(0, 24) + "…" : text, () => openExternal("https://www.google.com/search?q=" + encodeURIComponent(text.slice(0, 300)))], null);
   const a = e && hitAnnot(p, toPage(p, e), 5 / scale());
   if (a) { if (S.tool !== "hand") setTool("hand"); pick(p, a); items.push(["표시 복제", k("selCopy"), copySel], ["표시 지우기", k("selDel"), deleteSel], null); }
   items.push(["쪽을 그림으로 복사", "펜·형광펜 포함", () => pageBlob(p).then((b) => navigator.clipboard.write([new ClipboardItem({ "image/png": b })])).then(() => toast("그림으로 복사했습니다.", 2000), (err) => toast(`복사할 수 없습니다. (${err?.message ?? err})`))]);
@@ -2418,17 +2466,35 @@ async function stepFile(d) {
 const EDITABLE = ["hwp", "hwt", "hwpx", "docx", "docm", "dotx", "dotm", "pptx", "pptm", "ppsx", "potx", "xlsx", "xlsm", "xltx", "odt", "odp"];
 /** 옛 형식: 내용을 되돌려 쓸 수 없다. 다른 형식으로 저장해 오라고 알려 준다. */
 const NOT_EDITABLE = { doc: "Word에서 docx로", dot: "Word에서 docx로", rtf: "Word에서 docx로", xls: "Excel에서 xlsx로", xlsb: "Excel에서 xlsx로", ods: "Excel에서 xlsx로", ppt: "PowerPoint에서 pptx로", pps: "PowerPoint에서 pptx로", pot: "PowerPoint에서 pptx로", hwpml: "한글에서 hwpx로", owpml: "한글에서 hwpx로", cell: "한셀에서 xlsx로", nxl: "한셀에서 xlsx로", show: "한쇼에서 pptx로", hpt: "한쇼에서 pptx로" };
+/** 컴퓨터에 깔린 Office로 새 형식으로 바꿔서 고칠 수 있는 것 */
+const NEW_FORM = { doc: "docx", dot: "docx", rtf: "docx", xls: "xlsx", xlsb: "xlsx", ods: "xlsx", ppt: "pptx", pps: "pptx", pot: "pptx" };
+/** 옛 형식을 새 형식으로 바꾼 내용. { bytes, ext, note } */
+async function modernize(ext) {
+  const to = NEW_FORM[ext]; let why = "";
+  if (T && S.path) {
+    try { return { bytes: await readPath(await T.core.invoke("convert_new", { path: S.path }), 400 * MB), ext: to, note: `${ext}를 ${to}로 바꿔 열었습니다. 글자를 눌러 고치세요. 저장하면 ${to} 파일이 새로 만들어집니다.` }; }
+    catch (e) { why = String(e?.message ?? e); }
+  }
+  if (to === "xlsx") {   // Office가 없어도 표는 값·수식을 살려 바꿀 수 있다
+    await loadLib("vendor/xlsx.min.js");
+    const wb = window.XLSX.read(await sourceBytes(), { type: "array", cellNF: true, cellStyles: true });
+    return { bytes: new Uint8Array(window.XLSX.write(wb, { type: "array", bookType: "xlsx", cellStyles: true, compression: true })), ext: to, note: `${ext}를 xlsx로 바꿔 열었습니다. 값과 수식은 그대로지만 글꼴·색·테두리는 빠집니다.` };
+  }
+  throw new Error(`.${ext}는 옛 형식입니다. ${/설치/.test(why) || !T ? `Microsoft Office가 없어 바꾸지 못했습니다. ${NOT_EDITABLE[ext]} 저장한 뒤 열어 주세요.` : why}`);
+}
 const DOC_EDIT = (ext) => EDITABLE.includes(ext) || TEXT_EXT.includes(ext) || ext in NOT_EDITABLE;
 const sourceBytes = async () => (S.path && T ? await readPath(S.path, 400 * MB) : webFile ? new Uint8Array(await webFile.arrayBuffer()) : null);
 async function enterEdit() {
-  const { ext, name, path } = S;
-  if (NOT_EDITABLE[ext]) return toast(`.${ext} 형식은 내용을 바로 고칠 수 없습니다. ${NOT_EDITABLE[ext]} 저장한 뒤 열어 주세요.`, 6000);
+  const { name, path } = S;
+  let ext = S.ext;
+  if (NOT_EDITABLE[ext] && !NEW_FORM[ext]) return toast(`.${ext} 형식은 내용을 바로 고칠 수 없습니다. ${NOT_EDITABLE[ext]} 저장한 뒤 열어 주세요.`, 6000);
   if (!(await confirmDiscard())) return;
   const seq = ++openSeq;
   toast("고칠 수 있게 여는 중…", 0);
-  let ed;
+  let ed, made = null;
   try {
-    const bytes = await sourceBytes();
+    if (NEW_FORM[ext]) { toast(`새 형식(${NEW_FORM[ext]})으로 바꾸는 중…`, 0); made = await modernize(ext); if (seq !== openSeq) return; ext = made.ext; }
+    const bytes = made?.bytes ?? (await sourceBytes());
     if (!bytes) throw new Error("원본 파일을 읽을 수 없습니다.");
     ed = await (await import("./edit.js")).openDoc(bytes, ext);
   } catch (e) { return seq === openSeq && toast(`내용을 고칠 수 없습니다. (${e?.message ?? e})`, 6000); }
@@ -2448,7 +2514,7 @@ async function enterEdit() {
     frame.contentWindow.addEventListener("keydown", onKey);
     d.addEventListener("input", () => { if (S.dirty) S.edits++; else setDirty(true); updateButtons(); });
     ed.start(d); ed.ready = true; frame.inert = false;
-    toast(ed.hint ?? "글자를 눌러 바로 고치세요. 저장하면 새 파일로 저장되고 원본은 그대로입니다.", 5000);
+    toast(made?.note ?? ed.hint ?? "글자를 눌러 바로 고치세요. 저장하면 새 파일로 저장되고 원본은 그대로입니다.", 5000);
     if (zoom > 1.01 && ed.kind === "paper") setZoom(Math.min(zoom, 2));
     updateButtons();
   };
@@ -2648,7 +2714,7 @@ $("btnKeys").onclick = keySettings;
 
 /** 단추마다 맞는 단축키를 이름 풍선에 함께 보여 준다. */
 const ACTION_BTN = {
-  open: "btnOpen", save: "btnSave", find: "btnFind", print: "btnPrint", download: "btnDown", side: "btnSide", undo: "btnUndo", redo: "btnRedo", zoomIn: "btnZoomIn", zoomOut: "btnZoomOut", fit: "btnZoom", keys: "btnKeys", main: "btnEdit",
+  open: "btnOpen", save: "btnSave", memo: "btnMemo", memoAdd: "memoAdd", find: "btnFind", print: "btnPrint", download: "btnDown", side: "btnSide", undo: "btnUndo", redo: "btnRedo", zoomIn: "btnZoomIn", zoomOut: "btnZoomOut", fit: "btnZoom", keys: "btnKeys", main: "btnEdit",
   findEnter: "findNext", findBack: "findPrev", findClose: "findClose",
   rWeb: "regionWeb", rLens: "regionLens", rTr: "regionTr", rCopy: "regionCopy", rClose: "regionClose", iOpen: "infoOpen", iReveal: "infoReveal",
   play: "pPlay", back10: "pBack", fwd10: "pFwd", mute: "pMute", loop: "pLoop", pip: "pPip", vfull: "pFull",
@@ -3042,7 +3108,8 @@ function onKey(e) {
   if (e.key === "F5" || (e.key === "BrowserRefresh")) return e.preventDefault();   // 새로 고침하면 표시가 사라진다
   if ($("dlg").open) return;
   const ae = document.activeElement;
-  const typing = /^(INPUT|TEXTAREA)$/.test(ae?.tagName) && ae.type !== "range" && !ae.readOnly;
+  const inMemo = ae?.id === "memoEd";
+  const typing = inMemo || (/^(INPUT|TEXTAREA)$/.test(ae?.tagName) && ae.type !== "range" && !ae.readOnly);
   const combo = comboOf(e);
   if (!combo) return;
   if (S.docEdit && e.target?.ownerDocument === frame.contentDocument) {
@@ -3058,6 +3125,7 @@ function onKey(e) {
     const has = S.kind && S.kind !== "media", paged = S.pages.length > 0, edit = act === "undo" || act === "redo";
     if ((edit || act === "filePrev" || act === "fileNext") && typing) return;   // 글자 칸 안에서는 칸의 실행 취소·낱말 건너뛰기가 먼저
     e.preventDefault();
+    if (inMemo && act === "save") return void memo.flush().then(() => toast("메모는 저절로 저장됩니다.", 1600));   // 문서가 아니라 메모를 쓰는 중이다
     const findStep = (d) => { if ($("find").hidden) toggleFind(true); else RUN[d > 0 ? "findEnter" : "findBack"](); };
     const run = {
       keys: [!PEEK, keySettings], open: [!PEEK, pickAndOpen], save: [(paged || !!S.docEdit) && !PEEK, () => save()], download: [!!S.kind, () => showDown()], find: [has, () => toggleFind(true)], print: [has, printDoc], ocr: [paged && !PEEK, ocrAll],
@@ -3065,7 +3133,7 @@ function onKey(e) {
       goto: [S.pages.length > 1, askPage], filePrev: [!PEEK, () => stepFile(-1)], fileNext: [!PEEK, () => stepFile(1)],
       side: [paged, () => $("btnSide").click()], undo: [(paged || !!S.docEdit) && !PEEK, undo], redo: [(paged || !!S.docEdit) && !PEEK, redo],
       zoomIn: [has, () => setZoom(S.zoom * 1.2)], zoomOut: [has, () => setZoom(S.zoom / 1.2)], fit: [has, () => setZoom(fitZoom())], actual: [has, () => setZoom(1)],
-      full: [!PEEK, () => setFull()], main: [true, toMain], close: [true, closeWindow],
+      full: [!PEEK, () => setFull()], memo: [!PEEK, () => memo.open()], memoAdd: [!PEEK, () => memo.add()], main: [true, toMain], close: [true, closeWindow],
     }[act];
     if (run?.[0]) run[1]();
     return;
@@ -3103,16 +3171,18 @@ async function pageText(p) {
   const tc = await p.pdfPage.getTextContent();
   return (p.text = tc.items.filter((it) => it.str.trim()).map((it) => {
     const h = it.height || Math.hypot(it.transform[2], it.transform[3]);
-    const pdf = { x: it.transform[4], y: it.transform[5], w: it.width, h };
+    const [a, b, c, d, x, y] = it.transform, n = Math.hypot(a, b) || 1, m = Math.hypot(c, d) || 1;
+    const pdf = { x, y, w: it.width, h, u: [a / n, b / n], v: [c / m, d / m] };   // u: 글이 나아가는 쪽, v: 글자 위쪽
     return { t: it.str, s: it.str.toLowerCase(), pdf, ...partRect(p, { pdf }, 0, 1) };
   }));
 }
 /** 글자 조각의 앞에서 f0~f1 비율 구간이 차지하는 네모. */
 function partRect(p, it, f0, f1) {
   if (!it.pdf) return { x: it.x + it.w * f0, y: it.y, w: it.w * (f1 - f0), h: it.h };
-  const { x, y, w, h } = it.pdf;
-  const [ax, ay, bx, by] = p.vp.convertToViewportRectangle([x + w * f0, y - h * 0.22, x + w * f1, y + h * 0.88]);
-  return { x: Math.min(ax, bx), y: Math.min(ay, by), w: Math.abs(bx - ax), h: Math.abs(by - ay) };
+  const { x, y, w, h, u, v } = it.pdf, X = [], Y = [];
+  for (const f of [f0, f1]) for (const g of [-0.22, 0.88]) { const [a, b] = p.vp.convertToViewportPoint(x + u[0] * w * f + v[0] * h * g, y + u[1] * w * f + v[1] * h * g); X.push(a); Y.push(b); }
+  const l = Math.min(...X), t = Math.min(...Y);
+  return { x: l, y: t, w: Math.max(...X) - l, h: Math.max(...Y) - t };
 }
 
 // ───────────────────────── 글자 인식 ─────────────────────────
@@ -3345,20 +3415,23 @@ async function buildOutput(pages = S.pages) {
     drawAnnots(ctx, p.annots, BASE);
     return { bytes: await canvasBytes(cv), ext: "png" };
   }
-  let r = await composePdf(pages, new Set());
-  if (pages.some((p) => p.d && p.annots.some((a) => a.cover))) {
-    const { bad, left } = await checkEdits(r, pages);
-    if (bad.size) r = await composePdf(pages, bad);   // 다른 글자까지 달라졌으면 그 쪽은 덮기만 한다
-    if (bad.size || left) r.note = "일부 쪽은 원래 글자가 새 글자 밑에 덮인 채 파일 안에 남아 있습니다.";
+  // 글자가 인식으로 얻은 것인 쪽(스캔)은 원래 글이 그림 속에 있다: 그림째 새로 만든다
+  const flat = new Set(pages.filter((p) => p.d && p.ocr && p.annots.some((a) => a.cover)));
+  let r = await composePdf(pages, flat);
+  if (pages.some((p) => p.d && !flat.has(p) && p.annots.some((a) => a.cover))) {
+    // 다른 글자까지 달라졌거나 원래 글자가 남은 쪽도 새로 만든다
+    const more = await checkEdits(r, pages, flat);
+    if (more.size) { more.forEach((p) => flat.add(p)); r = await composePdf(pages, flat); }
   }
+  if (flat.size) r.note = `${flat.size > 1 ? flat.size + "쪽은" : "고친 쪽은"} 원래 글자가 파일에 남지 않도록 쪽 그림을 새로 만들었습니다.`;
   return { bytes: r.bytes, ext: "pdf", raster: r.raster, note: r.note };
 }
 /** 쪽에 고친 글이 덮는 자리들을 PDF 좌표 네모로 */
 const coverBoxes = (p) => p.annots.filter((a) => a.cover).map(({ cover: q }) => { const [a, b] = p.vp.convertToPdfPoint(q.x, q.y), [c, d] = p.vp.convertToPdfPoint(q.x + q.w, q.y + q.h); return [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)]; });
-/** 쪽들을 PDF로 엮는다. keepText: 원래 글자를 빼지 않고 덮기만 할 쪽 */
-async function composePdf(pages, keepText) {
+/** 쪽들을 PDF로 엮는다. flat: 보이는 모습 그대로 그림 한 장으로 새로 만들 쪽(엮다가 필요하면 더한다) */
+async function composePdf(pages, flat) {
   const L = window.PDFLib, { PDFDocument, PDFName, degrees, rgb } = L;
-  const { stripText, plantText, sweep } = await import("./pdftext.js");
+  const { stripText, plantText, sweep, emptyPage } = await import("./pdftext.js");
   const libs = new Map();   // 연 PDF → pdf-lib 문서(고칠 수 없으면 null)
   for (const p of pages) if (p.d && !libs.has(p.d)) {
     const src = p.d === S.doc ? (S.locked ? null : S.bytes) : p.d.srcBytes;
@@ -3399,26 +3472,63 @@ async function composePdf(pages, keepText) {
     if (!p.annots.length) continue;
     await ensurePage(p);
     const covers = p.annots.filter((a) => a.cover);
-    if (covers.length && !keepText.has(p)) { try { if (stripText(L, out, pg, coverBoxes(p))) cut = true; } catch {} }
-    const k = capK(p, 4);
-    const cv = el("canvas", { width: Math.round(p.w * k), height: Math.round(p.h * k) });
-    drawAnnots(cv.getContext("2d"), p.annots, k, null, false);
-    const img = await out.embedPng(await canvasBytes(cv));
+    if (covers.length && !flat.has(p)) { try { const { n, hidden } = stripText(L, out, pg, coverBoxes(p)); if (n) cut = true; if (hidden) flat.add(p); } catch { flat.add(p); } }
+    const whole1 = flat.has(p);
+    let img;
+    if (whole1) {
+      const { cv } = await renderFull(p, 4, { annots: true, white: true });
+      emptyPage(L, out, pg); cut = true;
+      img = await out.embedJpg(await canvasBytes(cv, "image/jpeg", 0.9));
+    } else {
+      const k = capK(p, 4);
+      const cv = el("canvas", { width: Math.round(p.w * k), height: Math.round(p.h * k) });
+      drawAnnots(cv.getContext("2d"), p.annots, k, null, false);
+      img = await out.embedPng(await canvasBytes(cv));
+    }
     const [bx, by, ex, ey] = p.pdfPage.view;   // 보이는 영역(CropBox와 MediaBox가 겹친 곳)
     const rot = ((pg.getRotation().angle % 360) + 360) % 360;
     // 화면은 쪽을 시계 방향으로 rot만큼 돌려 보여 주므로, 덧그림은 반대로 돌려 넣는다.
     const at = { 0: [bx, by], 90: [ex, by], 180: [ex, ey], 270: [bx, ey] }[rot] ?? [bx, by];
     // 덮는 바탕은 그림이 아니라 도형으로 넣는다(그림이면 가장자리에 옅은 선이 비친다)
     const c = Math.round(Math.cos((rot * Math.PI) / 180)), s = Math.round(Math.sin((rot * Math.PI) / 180));
-    for (const { cover: q, bg } of covers) {
+    if (!whole1) for (const { cover: q, bg } of covers) {
       const u = q.x, v = p.h - q.y - q.h, h = parseInt(bg.slice(1), 16);
       pg.drawRectangle({ x: at[0] + u * c - v * s, y: at[1] + u * s + v * c, width: q.w, height: q.h, rotate: degrees(rot), color: rgb((h >> 16) / 255, ((h >> 8) & 255) / 255, (h & 255) / 255) });
     }
     pg.drawImage(img, { x: at[0], y: at[1], width: p.w, height: p.h, rotate: degrees(rot) });
-    try { plantText(L, out, pg, textLines(p)); } catch {}
+    try { plantText(L, out, pg, [...(whole1 ? await keptLines(p) : []), ...textLines(p)]); } catch {}
   }
   if (cut || gone.length) { await out.flush(); sweep(L, out, gone); }
   return { bytes: await out.save(), raster };
+}
+/** 그림으로 새로 만드는 쪽에 도로 심을 글자: 원래 글자 가운데 덮지 않은 것 */
+async function keptLines(p) {
+  const out = [], boxes = coverBoxes(p), covered = (x, y) => boxes.some((b) => x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]);
+  const put = (str, o, u, up) => {   // o: 밑줄 시작, u: 밑줄 전체 벡터, up: 글자 높이 벡터
+    const ch = [...str], w = ch.map((c) => measureCtx.measureText(c).width || 1), sum = w.reduce((a, b) => a + b, 0);
+    let at = 0, run = null;
+    const end = () => { if (run?.text.trim()) out.push({ text: run.text, widths: run.w, o: [o[0] + u[0] * run.a, o[1] + u[1] * run.a], x: [o[0] + u[0] * at, o[1] + u[1] * at], up: [o[0] + u[0] * run.a + up[0], o[1] + u[1] * run.a + up[1]] }); run = null; };
+    ch.forEach((c, i) => {
+      const f = w[i] / sum, m = at + f / 2;
+      if (covered(o[0] + u[0] * m + up[0] * 0.32, o[1] + u[1] * m + up[1] * 0.32)) end(); else { run ??= { text: "", w: [], a: at }; run.text += c; run.w.push(w[i] / 100); }
+      at += f;
+    });
+    end();
+  };
+  measureCtx ??= document.createElement("canvas").getContext("2d");
+  measureCtx.font = `100px ${FONT}`;
+  if (p.ocr) {
+    for (const it of p.text ?? []) {
+      const b = it.q ?? it, a = it.q?.a ?? 0, C = Math.cos(a), N = Math.sin(a), pt = (x, y) => p.vp.convertToPdfPoint(b.x + x * C - y * N, b.y + x * N + y * C);
+      const o = pt(0, b.h * 0.8), e = pt(b.w, b.h * 0.8), u = pt(0, 0);
+      put(it.t, o, [e[0] - o[0], e[1] - o[1]], [u[0] - o[0], u[1] - o[1]]);
+    }
+  } else for (const it of (await p.pdfPage.getTextContent()).items) {
+    if (!it.str?.trim()) continue;
+    const [a, b, c, d, e, f] = it.transform, q = Math.hypot(a, b) || 1;
+    put(it.str, [e, f], [(a / q) * it.width, (b / q) * it.width], [c, d]);
+  }
+  return out;
 }
 /** 글상자와 고친 글의 줄마다 놓인 자리(PDF 좌표)와 글자 너비 */
 function textLines(p) {
@@ -3435,14 +3545,14 @@ function textLines(p) {
   }
   return out;
 }
-/** 저장한 PDF를 다시 읽어, 고친 줄 밖의 글자가 그대로인지(bad)와 원래 글자가 남았는지(left) 본다. */
-async function checkEdits({ bytes }, pages) {
-  const bad = new Set(); let left = false;
+/** 저장한 PDF를 다시 읽어, 고친 줄 밖의 글자가 달라졌거나 원래 글자가 남은 쪽을 찾는다. */
+async function checkEdits({ bytes }, pages, flat) {
+  const bad = new Set();
   const task = pdfjs.getDocument({ data: bytes.slice(), cMapUrl: VENDOR + "cmaps/", cMapPacked: true, standardFontDataUrl: VENDOR + "standard_fonts/", isEvalSupported: false });
   try {
     const doc = await task.promise;
     for (const [i, p] of pages.entries()) {
-      if (!p.d || !p.annots.some((a) => a.cover)) continue;
+      if (!p.d || flat.has(p) || !p.annots.some((a) => a.cover)) continue;
       const boxes = coverBoxes(p), all = async (pg) => (await pg.getTextContent()).items.filter((it) => it.str.trim());
       const inBox = (x, y) => boxes.some((b) => x >= b[0] - 1 && x <= b[2] + 1 && y >= b[1] - 1 && y <= b[3] + 1);
       const split = (l) => { const o = { in: "", out: new Map() }; for (const it of l) { const [, , c, d, e, f] = it.transform, a = it.transform[0], b = it.transform[1], q = Math.hypot(a, b) || 1, n = it.str.length; [...it.str].forEach((ch, k) => { if (!ch.trim()) return; const w = (it.width * (k + 0.5)) / n; if (inBox(e + (a / q) * w + c * 0.3, f + (b / q) * w + d * 0.3)) o.in += ch; else o.out.set(ch, (o.out.get(ch) ?? 0) + 1); }); } return o; };
@@ -3451,12 +3561,11 @@ async function checkEdits({ bytes }, pages) {
       let lost = 0; for (const [ch, n] of was.out) lost += Math.max(0, n - (now.out.get(ch) ?? 0));
       if (lost > 2) bad.add(p);   // 상자 가장자리에 걸친 글자 한둘은 셈이 갈릴 수 있다
       let rest = 0; for (const ch of now.in) { const n = extra.get(ch) ?? 0; if (n) extra.set(ch, n - 1); else rest++; }
-      if (rest > 0 && was.in) left = true;
-      if (p.ocr) left = true;   // 스캔한 쪽의 글자는 그림이라 밑에 남는다
+      if (rest > 0 && was.in) bad.add(p);
     }
-  } catch { for (const p of pages) if (p.annots.some((a) => a.cover)) bad.add(p); }
+  } catch { for (const p of pages) if (p.d && p.annots.some((a) => a.cover)) bad.add(p); }
   finally { task.destroy(); }
-  return { bad, left };
+  return bad;
 }
 
 const samePath = (a, b) => !!a && !!b && a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase();
@@ -3589,6 +3698,7 @@ if (T) {
     const cleanup = () => {
       T.core.invoke("hotkeys_pause", { on: false }).catch(() => {});
       if (isFull) setFull(false);
+      memo.open(false);
       openSeq++; resetDoc(null, "", null); $("info").hidden = true; document.body.classList.remove("info"); showRecent();
     };
     T.event.listen("main-hidden", () => { try { closeEditor(false); cleanup(); } catch {} });
@@ -3642,6 +3752,8 @@ const dragger = installDrag({
   onHand: handDown, onTap: handTap, needText: (p) => { if (!p.tl) buildTextLayer(p); },
   cursorAt: (p, e) => { if (onHandle(p, e)) return "nwse-resize"; if (linkAt(p, e)) return "pointer"; const q = toPage(p, e), a = hitAnnot(p, q, 5 / scale()); return a && !PEEK ? (a === S.sel?.a ? "move" : "pointer") : ""; },
 });
+const memo = installMemo({ toast, openMenu, saveText, selected: pickedText, onLayout: memoLayout });
+document.addEventListener("paste", (e) => { const t = document.activeElement; if (PEEK || $("dlg").open || S.docEdit || e.defaultPrevented || /^(INPUT|TEXTAREA)$/.test(t?.tagName) || t?.isContentEditable) return; memo.pasteFromDoc(e); });
 showRecent();
 applyKeys();
 if (KEYS_GONE.length && !PEEK) setTimeout(() => toast(`새 단축키와 겹쳐 비워 둔 항목이 있습니다: ${KEYS_GONE.join(", ")}. 단축키 설정(${comboName(S.akeys.keys)})에서 다시 지정하세요.`, 7000), 600);

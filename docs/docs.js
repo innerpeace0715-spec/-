@@ -1,6 +1,6 @@
 // 오피스·한컴·글 파일 등을 화면에 보여 줄 HTML로 바꾼다. (PDF 변환이 안 될 때 쓰는 내장 변환기)
 const loaded = {};
-const lib = (src) => (loaded[src] ??= new Promise((res, rej) => {
+export const lib = (src) => (loaded[src] ??= new Promise((res, rej) => {
   const s = document.createElement("script");
   s.src = src; s.onload = res; s.onerror = () => rej(new Error(`${src}을(를) 불러올 수 없습니다.`));
   document.head.append(s);

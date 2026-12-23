@@ -83,18 +83,22 @@ function fontReader(L, doc, dict) {
 
 /**
  * 쪽에서 상자(PDF 좌표 [x0,y0,x1,y1])들 안에 든 글자를 뺀다. 뒤따르는 글자의 자리는 그대로 둔다.
- * @returns 뺀 글자 수(뺄 수 없으면 0)
+ * @returns { n: 뺀 글자 수(뺄 수 없으면 0), hidden: 뺀 글자가 보이지 않는 글자였는가(스캔한 그림 위의 글자 층이라, 보이는 글은 그림 속에 남는다) }
  */
 export function stripText(L, doc, page, boxes) {
   const { PDFName: N, PDFArray, PDFRawStream, PDFDict, decodePDFRawStream } = L;
   const c = page.node.Contents(), streams = c instanceof PDFArray ? c.asArray().map((r) => doc.context.lookup(r)) : c ? [c] : [];
-  if (!streams.length || streams.some((x) => !(x instanceof PDFRawStream))) return 0;
+  if (!streams.length || streams.some((x) => !(x instanceof PDFRawStream))) return { n: 0, hidden: false };
   const s = streams.map((x) => latin(decodePDFRawStream(x).decode())).join("\n");
   const fonts = page.node.Resources()?.lookup(N.of("Font")), cache = new Map();
   const font = (n) => { if (!cache.has(n)) { let r = null; try { const d = fonts instanceof PDFDict && fonts.lookup(N.of(n)); if (d) r = fontReader(L, doc, d); } catch {} cache.set(n, r); } return cache.get(n); };
-  const g0 = { ctm: [1, 0, 0, 1, 0, 0], font: null, size: 0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0 };
+  const g0 = { ctm: [1, 0, 0, 1, 0, 0], font: null, size: 0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, tr: 0 };
   let g = { ...g0 }, tm = [1, 0, 0, 1, 0, 0], lm = tm, n = 0;
   const stack = [], marks = [], cuts = [];   // cuts: [시작, 끝, 새 글]
+  let hidden = false;
+  /** 그림이 상자를 덮는가 */
+  const covers = (m) => { const xs = [m[4], m[4] + m[0], m[4] + m[2], m[4] + m[0] + m[2]], ys = [m[5], m[5] + m[1], m[5] + m[3], m[5] + m[1] + m[3]]; return boxes.some((b) => { const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2; return cx > Math.min(...xs) && cx < Math.max(...xs) && cy > Math.min(...ys) && cy < Math.max(...ys); }); };
+  const isImage = (name) => { try { const x = page.node.Resources()?.lookup(N.of("XObject"))?.lookup(N.of(name)); return String(x?.dict?.get(N.of("Subtype"))) === "/Image"; } catch { return false; } };
   const show = (list) => {   // list: 글자열과 간격 조정 숫자
     const out = []; let hit = 0;
     for (const x of list) {
@@ -108,7 +112,7 @@ export function stripText(L, doc, page, boxes) {
         const m = mul(tm, g.ctm), ux = (w * g.size * g.th) / 2, uy = g.rise + g.size * 0.32;
         const px = m[0] * ux + m[2] * uy + m[4], py = m[1] * ux + m[3] * uy + m[5];
         if (boxes.some((b) => px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3])) {
-          hit++; if (keep) { out.push(hex(keep)); keep = ""; }
+          hit++; if (g.tr === 3 || g.tr === 7) hidden = true; if (keep) { out.push(hex(keep)); keep = ""; }
           if (g.size) out.push(f((-adv / g.size) * 1000));
         } else keep += raw;
         tm = mul([1, 0, 0, 1, adv * g.th, 0], tm);
@@ -127,7 +131,8 @@ export function stripText(L, doc, page, boxes) {
     else if (op === "cm") g.ctm = mul(v, g.ctm);
     else if (op === "BT") tm = lm = [1, 0, 0, 1, 0, 0];
     else if (op === "Tf") { g.font = font(v[0]); g.size = v[1]; }
-    else if (op === "Tc") g.tc = v[0]; else if (op === "Tw") g.tw = v[0]; else if (op === "Tz") g.th = v[0] / 100; else if (op === "TL") g.tl = v[0]; else if (op === "Ts") g.rise = v[0];
+    else if (op === "Tc") g.tc = v[0]; else if (op === "Tw") g.tw = v[0]; else if (op === "Tz") g.th = v[0] / 100; else if (op === "TL") g.tl = v[0]; else if (op === "Ts") g.rise = v[0]; else if (op === "Tr") g.tr = v[0];
+    else if (op === "Do" && n && covers(g.ctm) && isImage(v[0])) hidden = true;   // 글자 위에 그림을 덮은 스캔 문서
     else if (op === "Tm") tm = lm = v.slice(0, 6); else if (op === "Td") line(v[0], v[1]); else if (op === "TD") { g.tl = -v[1]; line(v[0], v[1]); } else if (op === "T*") line(0, -g.tl);
     else if (op === "Tj") r = show(args); else if (op === "TJ") r = show(args[0]?.v ?? []);
     else if (op === "'") { line(0, -g.tl); r = show(args); if (r) r = "T* " + r; }
@@ -135,11 +140,28 @@ export function stripText(L, doc, page, boxes) {
     else if (op === "BDC") marks.push(args[1]?.t === "dict" && /ActualText|\/Alt/.test(args[1].v) ? args[1] : null); else if (op === "BMC") marks.push(null); else if (op === "EMC") marks.pop();
     if (r) cuts.push([from, to, r]);
   }
-  if (!n) return 0;
+  if (!n) return { n: 0, hidden: false };
   let out = "", at = 0;
   for (const [a, b, t] of cuts.sort((x, y) => x[0] - y[0])) { out += s.slice(at, a) + t; at = b; }
   page.node.set(N.of("Contents"), doc.context.register(doc.context.flateStream(bytesOf(out + s.slice(at)))));
-  return n;
+  forget(L, doc, page);
+  return { n, hidden };
+}
+/** 쪽에 딸린 사본(작은 그림, 태그에 따로 적힌 글)에 옛 글이 남지 않게 한다. */
+function forget(L, doc, page) {
+  const { PDFName: N, PDFDict } = L;
+  for (const k of ["Thumb", "PieceInfo", "Metadata"]) page.node.delete(N.of(k));
+  for (const [, x] of doc.context.enumerateIndirectObjects()) if (x instanceof PDFDict && x.get(N.of("S")) && x.get(N.of("P")) && (x.get(N.of("ActualText")) || x.get(N.of("Alt")) || x.get(N.of("E"))) && String(x.get(N.of("Pg"))) === String(page.ref)) for (const k of ["ActualText", "Alt", "E"]) x.delete(N.of(k));
+}
+/** 쪽의 원래 내용(글·그림)을 모두 버리고 빈 쪽으로 만든다. 링크는 남긴다. 새 그림을 넣기 전에 부른다. */
+export function emptyPage(L, doc, page) {
+  const { PDFName: N, PDFDict, PDFArray } = L, cx = doc.context;
+  page.node.set(N.of("Contents"), cx.register(cx.stream("")));
+  page.node.set(N.of("Resources"), cx.obj({}));
+  const an = page.node.lookup(N.of("Annots"));
+  if (an instanceof PDFArray) page.node.set(N.of("Annots"), cx.obj(an.asArray().filter((r) => { const a = cx.lookup(r); return a instanceof PDFDict && String(a.get(N.of("Subtype"))) === "/Link"; })));
+  for (const k of ["Group", "B", "AA"]) page.node.delete(N.of(k));
+  forget(L, doc, page);
 }
 
 /**

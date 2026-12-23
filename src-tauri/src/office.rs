@@ -1,4 +1,4 @@
-//! 설치된 Microsoft Office를 자동화해 문서를 PDF로 바꾼다(매크로는 실행하지 않는다).
+//! 설치된 Microsoft Office를 자동화해 문서를 PDF나 새 형식(docx·xlsx·pptx)으로 바꾼다(매크로는 실행하지 않는다).
 use std::path::PathBuf;
 
 fn cache_dir() -> PathBuf {
@@ -16,19 +16,21 @@ pub fn clean_cache() {
             .ok()
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|d| d.as_secs() > 14 * 86400);
-        if old || !name.ends_with(".pdf") || name.ends_with(".part.pdf") {
+        let done = [".pdf", ".docx", ".xlsx", ".pptx"].iter().any(|e| name.ends_with(e));
+        if old || !done || name.contains(".part.") || name.contains(".src.") {
             let _ = std::fs::remove_file(f.path());
         }
     }
 }
 
 #[cfg(not(windows))]
-pub fn to_pdf(_path: &str, _slot: usize) -> Result<String, String> {
+pub fn convert(_path: &str, _slot: usize, _modern: bool) -> Result<String, String> {
     Err("Windows에서만 됩니다".into())
 }
 
+/// modern이면 옛 형식(doc·xls·ppt 등)을 새 형식으로, 아니면 PDF로 바꾸고 결과 파일의 경로를 돌려준다.
 #[cfg(windows)]
-pub fn to_pdf(path: &str, slot: usize) -> Result<String, String> {
+pub fn convert(path: &str, slot: usize, modern: bool) -> Result<String, String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     // 창마다 가장 최근 요청 번호. 미리보기에서 문서를 빠르게 넘길 때 밀린 변환은 건너뛴다.
     static LATEST: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -56,30 +58,31 @@ pub fn to_pdf(path: &str, slot: usize) -> Result<String, String> {
     // AutomationSecurity 3 = 매크로를 묻지 않고 모두 끔. 문서는 읽기 전용으로 열고,
     // 암호 문서는 보이지 않는 암호 창에서 멈추지 않도록 틀린 암호를 줘서 바로 실패하게 한다.
     // 새로 뜬 오피스 프로세스 번호를 .pid 파일에 적어 두어, 시간이 초과되면 그 프로세스만 끝낼 수 있게 한다.
-    let (proc_name, body) = match ext.as_str() {
-        "doc" | "docx" | "docm" | "dot" | "dotx" | "dotm" | "rtf" | "odt" => ("WINWORD", r#"try { $a = New-Object -ComObject Word.Application } catch { exit 3 }
+    // MB_KIND가 new면 새 형식으로 저장한다(16 = docx, 51 = xlsx, 24 = pptx: 모두 매크로가 없는 형식).
+    let (proc_name, new_ext, body) = match ext.as_str() {
+        "doc" | "docx" | "docm" | "dot" | "dotx" | "dotm" | "rtf" | "odt" => ("WINWORD", "docx", r#"try { $a = New-Object -ComObject Word.Application } catch { exit 3 }
 Note-Pid
 try {
   $a.Visible = $false; $a.DisplayAlerts = 0; $a.AutomationSecurity = 3
   try { $a.Options.UpdateLinksAtOpen = $false } catch {}
   $d = $a.Documents.Open($env:MB_IN, $false, $true, $false, 'x')
-  try { $d.ExportAsFixedFormat($env:MB_TMP, 17) } finally { $d.Close($false) }
+  try { if ($env:MB_KIND -eq 'new') { $d.SaveAs2($env:MB_TMP, 16) } else { $d.ExportAsFixedFormat($env:MB_TMP, 17) } } finally { $d.Close($false) }
 } finally { $a.Quit() }"#),
-        "xls" | "xlsx" | "xlsm" | "xlsb" | "xltx" | "ods" => ("EXCEL", r#"try { $a = New-Object -ComObject Excel.Application } catch { exit 3 }
+        "xls" | "xlsx" | "xlsm" | "xlsb" | "xltx" | "ods" => ("EXCEL", "xlsx", r#"try { $a = New-Object -ComObject Excel.Application } catch { exit 3 }
 Note-Pid
 try {
   $a.Visible = $false; $a.DisplayAlerts = $false; $a.AutomationSecurity = 3; $a.AskToUpdateLinks = $false
   $w = $a.Workbooks.Open($env:MB_IN, 0, $true, [Type]::Missing, 'x')
-  try { $w.ExportAsFixedFormat(0, $env:MB_TMP) } finally { $w.Close($false) }
+  try { if ($env:MB_KIND -eq 'new') { $w.SaveAs($env:MB_TMP, 51) } else { $w.ExportAsFixedFormat(0, $env:MB_TMP) } } finally { $w.Close($false) }
 } finally { $a.Quit() }"#),
         // 파워포인트는 실행 중인 것에 붙으므로, 쓰던 파워포인트가 있으면 끄지 않고 보안 설정도 되돌린다.
-        "ppt" | "pptx" | "pptm" | "ppsx" | "pps" | "pot" | "potx" | "odp" => ("POWERPNT", r#"try { $a = New-Object -ComObject PowerPoint.Application } catch { exit 3 }
+        "ppt" | "pptx" | "pptm" | "ppsx" | "pps" | "pot" | "potx" | "odp" => ("POWERPNT", "pptx", r#"try { $a = New-Object -ComObject PowerPoint.Application } catch { exit 3 }
 Note-Pid
 $had = $a.Presentations.Count; $sec = $a.AutomationSecurity
 try {
   $a.AutomationSecurity = 3
   $p = $a.Presentations.Open($env:MB_IN, -1, 0, 0)
-  try { $p.SaveAs($env:MB_TMP, 32) } finally { $p.Close() }
+  try { if ($env:MB_KIND -eq 'new') { $p.SaveAs($env:MB_TMP, 24) } else { $p.SaveAs($env:MB_TMP, 32) } } finally { $p.Close() }
 } finally {
   try { $a.AutomationSecurity = $sec } catch {}
   if ($had -eq 0 -and $a.Presentations.Count -eq 0) { $a.Quit() }
@@ -108,7 +111,8 @@ function Note-Pid {{
     let dir = cache_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let key = format!("{:016x}", h.finish());
-    let out = dir.join(format!("{key}.pdf"));
+    let to = if modern { new_ext } else { "pdf" };
+    let out = dir.join(format!("{key}.{to}"));
     // 한 번에 하나씩만 변환한다(같은 문서를 동시에 바꾸다 덜 쓰인 파일을 읽는 일을 막는다).
     // 다 만들어진 파일은 이름 바꾸기로 한 번에 생기므로 기다리지 않고 바로 쓴다.
     if out.exists() {
@@ -134,7 +138,7 @@ function Note-Pid {{
     } else {
         path.to_string()
     };
-    let tmp = dir.join(format!("{key}.part.pdf"));
+    let tmp = dir.join(format!("{key}.part.{to}"));
     let pid_file = dir.join(format!("{key}.pid"));
     let _ = std::fs::remove_file(&tmp);
     let _ = std::fs::remove_file(&pid_file);
@@ -144,6 +148,7 @@ function Note-Pid {{
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .env("MB_IN", &input)
         .env("MB_TMP", &tmp)
+        .env("MB_KIND", if modern { "new" } else { "pdf" })
         .env("MB_PID", &pid_file)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

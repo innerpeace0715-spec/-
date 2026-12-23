@@ -37,6 +37,7 @@
     <button class="ib" id="btnDown" title="내려받기 (Ctrl+Shift+S)" aria-haspopup="menu"><svg viewBox="0 0 20 20"><path d="M10 3v10M5.5 8.8L10 13.3l4.5-4.5"/><path d="M3.5 13.5v1.5a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-1.5"/></svg></button>
     <button class="ib" id="btnPrint" title="인쇄 (Ctrl+P)"><svg viewBox="0 0 20 20"><path d="M6 7V3.5h8V7"/><rect x="2.5" y="7" width="15" height="7" rx="1.5"/><path d="M6 12h8v4.5H6z"/></svg></button>
     <button class="ib" id="btnFind" title="찾기 (Ctrl+F)"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5"/><path d="M12.2 12.2L17 17"/></svg></button>
+    <button class="ib" id="btnMemo" title="메모장 (Ctrl+E)"><svg viewBox="0 0 20 20"><path d="M4 5.5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6.2l-4.8 4.8H6a2 2 0 0 1-2-2z"/><path d="M16 11.7h-2.8a2 2 0 0 0-2 2v2.8M7 7.2h6M7 10.2h3.5"/></svg></button>
     <div class="seg" id="zoomSeg">
       <button class="ib" id="btnZoomOut" title="축소 (Ctrl+-)"><svg viewBox="0 0 20 20"><path d="M5 10h10"/></svg></button>
       <button class="tb" id="btnZoom" title="너비 맞춤 (Ctrl+0)">100%</button>
@@ -110,6 +111,21 @@
     </div>
   </div>
   <template id="ficonTpl"><div class="ficon"><svg class="doc" viewBox="0 0 64 80" aria-hidden="true"><defs><linearGradient id="gT" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".35"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs><path class="body" d="M10 1h32l21 21v47a10 10 0 0 1-10 10H10A10 10 0 0 1 0 69V11A10 10 0 0 1 10 1z"/><path d="M10 1h32l21 21v47a10 10 0 0 1-10 10H10A10 10 0 0 1 0 69V11A10 10 0 0 1 10 1z" fill="url(#gT)"/><path class="fold" d="M42 1v13a8 8 0 0 0 8 8h13z"/></svg><svg class="dir" viewBox="0 0 80 64" aria-hidden="true"><path class="back" d="M0 10a8 8 0 0 1 8-8h20l8 8h36a8 8 0 0 1 8 8v4H0z"/><path class="body" d="M0 18a6 6 0 0 1 6-6h68a6 6 0 0 1 6 6v38a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8z"/></svg><span class="badge"></span></div></template>
+
+  <aside id="memo" aria-label="메모장" hidden>
+    <div id="memoGrip" title="너비 조절"></div>
+    <div class="head">
+      <button class="ib" id="memoAll" title="메모 목록"><svg viewBox="0 0 20 20"><path d="M7.5 5.5h9M7.5 10h9M7.5 14.5h9M3.8 5.5h.01M3.8 10h.01M3.8 14.5h.01"/></svg></button>
+      <b>메모장</b>
+      <button class="ib" id="memoNew" title="새 메모"><svg viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11"/></svg></button>
+      <button class="ib" id="memoMore" title="복사·저장·지우기" aria-haspopup="menu"><svg viewBox="0 0 20 20"><path d="M5 10h.01M10 10h.01M15 10h.01" stroke-width="2.4"/></svg></button>
+      <button class="ib" id="memoClose" title="닫기"><svg viewBox="0 0 20 20"><path d="M6 6l8 8M14 6l-8 8"/></svg></button>
+    </div>
+    <div id="memoList" hidden></div>
+    <div id="memoEd" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="메모 내용" data-hint="여기에 붙여 넣거나(Ctrl+V) 바로 적으세요. 저절로 저장됩니다."></div>
+    <div id="memoGone" hidden><span>메모를 지웠습니다.</span><button class="tb" id="memoBack">되돌리기</button></div>
+    <div id="memoFoot"><span id="memoCount"></span><button class="tb" id="memoAdd" title="문서에서 고른 글 담기">고른 글 담기</button></div>
+  </aside>
 
   <div id="find" hidden>
     <input id="findInput" type="text" placeholder="찾기" spellcheck="false">

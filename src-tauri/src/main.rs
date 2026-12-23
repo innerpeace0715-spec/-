@@ -276,7 +276,13 @@ fn quit(app: AppHandle) {
 /// 워드·엑셀·파워포인트 문서를 설치된 오피스로 PDF로 바꾸고 그 경로를 돌려준다.
 #[tauri::command(async)]
 fn convert_office(window: tauri::WebviewWindow, path: String) -> Result<String, String> {
-    office::to_pdf(&path, (window.label() != "main") as usize)
+    office::convert(&path, (window.label() != "main") as usize, false)
+}
+
+/// 옛 오피스 문서(doc·xls·ppt 등)를 설치된 오피스로 새 형식의 임시 파일로 바꾸고 그 경로를 돌려준다(원본은 그대로).
+#[tauri::command(async)]
+fn convert_new(window: tauri::WebviewWindow, path: String) -> Result<String, String> {
+    office::convert(&path, (window.label() != "main") as usize, true)
 }
 
 /// 그림(PNG 본문)의 글자를 Windows 글자 인식으로 읽는다.
@@ -710,7 +716,7 @@ fn main() {
             Some(vec!["--hidden"]),
         ))
         .invoke_handler(tauri::generate_handler![
-            read_file, read_head, file_info, list_dir, write_file, resume_set, resume_get, resume_clear, media_frame, media_frame_png, initial_file, quit, lens_search, set_main_key, convert_office, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
+            read_file, read_head, file_info, list_dir, write_file, resume_set, resume_get, resume_clear, media_frame, media_frame_png, initial_file, quit, lens_search, set_main_key, convert_office, convert_new, ocr_image, get_hotkeys, set_hotkey, hotkeys_pause,
             peek_path, peek_hide, open_in_main, media_probe, media_start, media_job, media_cancel, archive_open, archive_unpack, copy_file, main_show, main_hide, set_dirty, media_read, media_log, save_dir
         ])
         .setup(|app| {

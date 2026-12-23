@@ -10,6 +10,8 @@
   --chip: rgba(255, 255, 255, .42);
   --edge: rgba(255, 255, 255, .75);
   --hair: rgba(0, 0, 0, .08);
+  --line: rgba(0, 0, 0, .2);
+  --paper2: rgba(255, 255, 255, .72);
   --text: #1c1c1e;
   --text2: #636366;
   --hover: rgba(0, 0, 0, .06);
@@ -36,6 +38,8 @@
     --chip: rgba(255, 255, 255, .07);
     --edge: rgba(255, 255, 255, .16);
     --hair: rgba(255, 255, 255, .09);
+    --line: rgba(255, 255, 255, .26);
+    --paper2: rgba(18, 19, 25, .55);
     --text: #f5f5f7;
     --text2: #aeaeb2;
     --hover: rgba(255, 255, 255, .09);
@@ -67,7 +71,7 @@ body::before {
 }
 [hidden] { display: none !important; }
 
-#bar, #side, #find, #region, #toast, #backArc, #downMenu, #drop, #recentList button, dialog, #info .card, #audioCard {
+#bar, #side, #memo, #find, #region, #toast, #backArc, #downMenu, #drop, #recentList button, dialog, #info .card, #audioCard {
   background: linear-gradient(180deg, var(--sheen), transparent 46%), var(--glass);
   -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
   border: 1px solid var(--edge);
@@ -360,7 +364,39 @@ body[data-kind="media"] #btnFind, body[data-kind="media"] #btnPrint, body[data-k
 body.empty #markup, body.empty #btnSave, body.empty #btnFind, body.empty #btnSide,
 body.empty #zoomSeg, body.empty #btnPrint, body.empty #btnDown { visibility: hidden; }
 body:not(.peek) #btnEdit, body.peek #btnOpen, body.peek.empty:not(.info) #btnEdit { display: none; }
-body.peek #start { display: none; }
+body.peek #start, body.peek #btnMemo { display: none; }
+
+/* ── 메모장 ── */
+body.memo { --memo: calc(var(--memow, 340px) + 10px); }
+body.memo #viewer { right: var(--memo); }
+body.memo #frame, body.memo #media { width: calc(100% - 20px - var(--memo)); }
+body.memo #find { right: calc(26px + var(--memo)); }
+body.memo #start, body.memo #info { right: var(--memo); }
+#memo { position: absolute; z-index: 6; right: 10px; top: 74px; bottom: 10px; width: var(--memow, 340px); display: flex; flex-direction: column; border-radius: 19px; animation: dlgin .3s var(--spring) both; }
+#memoGrip { position: absolute; z-index: 2; left: -5px; top: 18px; bottom: 18px; width: 10px; cursor: ew-resize; touch-action: none; }
+#memo .head { flex: none; display: flex; align-items: center; gap: 2px; padding: 8px 8px 6px; }
+#memo .head b { flex: 1; min-width: 0; padding-left: 4px; font-size: 13.5px; font-weight: 650; }
+#memo .head .ib { width: 30px; height: 30px; }
+#memo .ib.on, #btnMemo.on { color: var(--accent); }
+#memoEd {
+  flex: 1; min-height: 0; overflow: auto; margin: 0 8px; padding: 12px 14px 28px; border-radius: 13px; outline: 0; background: var(--paper2); border: 1px solid var(--hair);
+  user-select: text; cursor: text; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; font-size: 14px; line-height: 1.65; caret-color: var(--accent);
+}
+#memoEd:focus { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+#memoEd:empty::before { content: attr(data-hint); color: var(--text2); pointer-events: none; }
+#memoEd img { max-width: 100%; height: auto; border-radius: 6px; vertical-align: top; }
+#memoEd table { border-collapse: collapse; margin: 4px 0; font-size: 13px; line-height: 1.45; } #memoEd td, #memoEd th { border: 1px solid var(--line); padding: 3px 8px; min-width: 24px; vertical-align: top; }
+#memoEd ul, #memoEd ol { margin: 2px 0; padding-left: 22px; } #memoEd hr { border: 0; border-top: 1px solid var(--line); }
+#memoEd .src { color: var(--text2); font-size: 12px; }
+#memoFoot, #memoGone { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px 8px 16px; color: var(--text2); font-size: 12px; font-variant-numeric: tabular-nums; }
+#memoGone { padding-bottom: 0; }
+#memoFoot .tb, #memoGone .tb { height: 28px; padding: 0 11px; font-size: 12.5px; color: var(--accent); }
+#memoList { flex: 1; min-height: 0; overflow: auto; padding: 2px 8px 10px; }
+.mitem { display: flex; align-items: center; gap: 2px; }
+.mrow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 8px 12px; border: 0; border-radius: 11px; background: transparent; color: var(--text); font: inherit; font-size: 13.5px; text-align: left; }
+.mrow span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mrow small { color: var(--text2); font-size: 11.5px; }
+.mrow:hover, .mrow:focus-visible { background: var(--hover); outline: 0; } .mrow.cur { background: var(--chip); }
+.mnone { margin: 20px 12px; color: var(--text2); font-size: 13px; text-align: center; }
 
 /* ── 찾기 · 서클 투 서치 결과 ── */
 #find {
@@ -569,4 +605,7 @@ dialog.keys .krowend .knote { flex: 1; }
 @media (max-width: 1120px) { #btnKeys { display: none; } }
 @media (max-width: 1080px) { #btnPrint { display: none; } #colors { gap: 4px; padding: 3px 6px; } #bar { gap: 6px; padding: 0 8px; } }
 @media (max-width: 990px) { #zoomSeg .ib { display: none; } }
+@media (max-width: 860px) {   /* 좁은 창: 문서를 밀지 않고 위에 겹친다 */
+  body.memo { --memo: 0px; } #memo { width: min(var(--memow, 340px), calc(100% - 20px)); background: linear-gradient(180deg, var(--sheen), transparent 46%), var(--glass-strong); }
+}
 @media (prefers-reduced-motion: reduce) { *, body::before { transition: none !important; animation: none !important; } }

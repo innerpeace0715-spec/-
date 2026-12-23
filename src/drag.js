@@ -20,6 +20,75 @@ export function toLines(items) {
   return lines;
 }
 
+/**
+ * 줄들을 읽는 차례로 늘어놓는다. 좌우로 나뉜 단은 왼쪽 단을 끝까지 읽고 오른쪽 단으로 간다.
+ * 단이 나뉘지 않은 부분(표의 칸처럼 짧은 글이 나란한 곳 포함)은 받은 차례를 그대로 둔다. 바꿀 것이 없으면 null.
+ */
+export function readOrder(lines) {
+  if (lines.length < 6) return null;
+  let split = false;
+  const med = (l) => l.sort((a, b) => a - b)[l.length >> 1];
+  const cy = (l) => (l.y0 + l.y1) / 2;
+  const go = (ls, deep) => {
+    if (ls.length < 6 || deep > 4) return ls;
+    const h = med(ls.map((l) => l.y1 - l.y0));
+    const wide = ls.filter((l) => l.x1 - l.x0 >= h * 7);
+    // 사이 띠 후보: 넓은 줄들의 왼쪽 끝. 가장 많은 줄을 나누는 것을 고른다.
+    let best = null;
+    const tried = new Set();
+    for (const w of wide) {
+      const g = Math.round(w.x0 / (h * 0.5)); if (tried.has(g)) continue; tried.add(g);
+      const x = w.x0 - h * 0.35, L = [], R = [], X = [];
+      for (const l of ls) (l.x1 <= x ? L : l.x0 >= x ? R : X).push(l);
+      if (L.length < 3 || R.length < 3) continue;
+      // 가로지르는 줄(제목 등)로 위아래를 끊은 토막마다 두 단인지 본다
+      const cuts = X.map(cy).sort((a, b) => a - b), bands = Array.from({ length: cuts.length + 1 }, () => ({ L: [], R: [] }));
+      const at = (l) => { let i = 0; while (i < cuts.length && cuts[i] < cy(l)) i++; return bands[i]; };
+      L.forEach((l) => at(l).L.push(l)); R.forEach((l) => at(l).R.push(l));
+      let n = 0;
+      for (const b of bands) {
+        trim(b, h);
+        b.two = isTwo(b.L, b.R, h);
+        if (b.two) n += b.L.length + b.R.length;
+      }
+      if (n && (!best || n > best.n)) best = { n, X, bands };
+    }
+    if (!best) return ls;
+    split = true;
+    const idx = new Map(ls.map((l, i) => [l, i])), out = [], X = [...best.X].sort((a, b) => cy(a) - cy(b));
+    best.bands.forEach((b, i) => {
+      if (b.two) {
+        const { head, foot } = b;
+        out.push(...head, ...go(b.L, deep + 1), ...go(b.R, deep + 1), ...foot);
+      }
+      else out.push(...[...b.head, ...b.L, ...b.R, ...b.foot].sort((p, q) => idx.get(p) - idx.get(q)));
+      if (X[i]) out.push(X[i]);
+    });
+    return out;
+  };
+  /** 두 단의 위아래로 떨어져 홀로 있는 줄(머리말·쪽 번호)을 떼어 둔다. */
+  function trim(b, h) {
+    b.head = []; b.foot = [];
+    const all = [...b.L, ...b.R].sort((p, q) => cy(p) - cy(q)), drop = (l) => { b.L = b.L.filter((x) => x !== l); b.R = b.R.filter((x) => x !== l); };
+    while (all.length > 6 && cy(all[1]) - cy(all[0]) > h * 2.2) { const l = all.shift(); b.head.push(l); drop(l); }
+    while (all.length > 6 && cy(all.at(-1)) - cy(all.at(-2)) > h * 2.2) { const l = all.pop(); b.foot.unshift(l); drop(l); }
+  }
+  /** 두 무리가 나란한 두 단인가: 둘 다 글줄다운 너비의 줄이 셋 이상이고, 사이가 벌어져 있고, 높이가 겹친다. */
+  function isTwo(L, R, h) {
+    if (L.length < 3 || R.length < 3) return false;
+    const long = (g) => { const w = Math.max(...g.map((l) => l.x1 - l.x0)); return w >= h * 9 && g.filter((l) => l.x1 - l.x0 >= Math.max(h * 5, w * 0.45)).length >= Math.max(3, g.length * 0.5); };
+    if (!long(L) || !long(R)) return false;
+    if (Math.min(...R.map((l) => l.x0)) - Math.max(...L.map((l) => l.x1)) < h * 0.6) return false;
+    const span = (g) => [Math.min(...g.map((l) => l.y0)), Math.max(...g.map((l) => l.y1))], [a, b] = span(L), [c, d] = span(R);
+    if (Math.min(b, d) - Math.max(a, c) < Math.min(b - a, d - c) * 0.5) return false;
+    // 줄 사이가 성긴 것은 단이 아니라 표나 보기 목록이다
+    const tight = (g) => { const y = g.map((l) => l.y0).sort((p, q) => p - q), s = []; for (let i = 1; i < y.length; i++) if (y[i] - y[i - 1] > h * 0.5) s.push(y[i] - y[i - 1]); return !s.length || med(s) < h * 3.2; };
+    return tight(L) && tight(R);
+  }
+  const out = go(lines, 0);
+  return split ? out : null;
+}
+
 /** 줄에서 가로로 가장 가까운 조각과 거리 */
 function near(line, x) {
   let best = null, bd = Infinity;
@@ -88,6 +157,19 @@ export function installDrag(o) {
     }
     return (p.lay = { tl, key, items, lines: toLines(items), f });
   }
+  /** 글자 층의 조각들을 읽는 차례로 다시 놓는다. 두 단을 한 줄씩 번갈아 적은 PDF에서 옆 단이 함께 골라지지 않게. */
+  function arrange(p) {
+    const lay = layout(p), order = lay && lay.items.length < 6000 && readOrder(inOrder(lay));
+    if (!order) return;
+    const nodes = order.flatMap((l) => l.items.map((it) => it.node.parentNode));
+    let ok = true;
+    for (let i = 1; ok && i < nodes.length; i++) ok = !!(nodes[i - 1].compareDocumentPosition(nodes[i]) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (ok) return;   // 이미 그 차례로 적혀 있다
+    p.tl.append(...nodes);
+    p.lay = null;
+  }
+  /** 줄들을 문서에 적힌 차례로(줄 안의 첫 조각 기준) */
+  const inOrder = (lay) => { const at = new Map(lay.items.map((it, i) => [it, i])), first = (l) => Math.min(...l.items.map((it) => at.get(it))); return [...lay.lines].map((l) => [first(l), l]).sort((a, b) => a[0] - b[0]).map((x) => x[1]); };
   /** 조각의 앞에서 n글자까지의 끝 위치 */
   function edge(it, n, pr, f) {
     if (n <= 0) return it.x;
@@ -218,7 +300,8 @@ export function installDrag(o) {
     stopGlide();
     const grab = e.button === 1 || (e.button === 0 && spaceHeld);
     if (!grab && (e.button !== 0 || S.tool !== "hand" || e.target.tagName === "TEXTAREA")) return;
-    if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) document.activeElement.blur();
+    const ae = document.activeElement;
+    if (/^(INPUT|TEXTAREA)$/.test(ae?.tagName) || ae?.isContentEditable) ae.blur();
     e.preventDefault(); e.stopPropagation();
     viewer.setPointerCapture(e.pointerId);
     if (grab) return startPan(e);
@@ -308,5 +391,5 @@ export function installDrag(o) {
   const up = () => { spaceHeld = false; document.body.classList.remove("space"); };
   window.addEventListener("keyup", (e) => { if (e.code === "Space") up(); });
   window.addEventListener("blur", up);
-  return { selectedText, cancel: () => end({}), panning: () => !!mode };
+  return { selectedText, arrange, cancel: () => end({}), panning: () => !!mode };
 }
