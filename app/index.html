@@ -2,23 +2,27 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>세특 기록장</title>
-<meta name="claude:search" content="세특 작성안의 수정 과정과 활동, 관련 문서, 느낌을 한곳에 모으는 비밀번호 잠금 기록장. 버전별 첨삭 비교, 나이스 바이트 계산, 문서 보기, 여러 기기 동기화를 지원한다. 원고지와 빨강·파랑 펜 첨삭 모양의 학생부 관리 앱, 활동 일지, 포트폴리오.">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
+<meta name="claude:search" content="고등학교 세특 작성안을 과목별로 모으고 수정 과정을 버전끼리 나란히 비교하는 비밀번호 잠금 기록장. 공통과목 1·2의 250자씩 나뉜 분량, 나이스 바이트, 활동, 관련 문서, 느낌과 배운 점을 함께 관리하고 여러 기기에서 동기화한다. 학생부 관리 앱, 생기부 기록, 활동 일지, 포트폴리오, 단축키 설정, 유리 질감 화면.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div id="gate"><section class="pen" aria-hidden="true"><p>수업에서 <del>많은 것을 느꼈다.</del> <ins>효소 농도를 바꾸어 반응 속도를 비교했다.</ins></p></section><section class="door" id="door"><h1>세특 기록장</h1><p id="gatemsg">기록장을 불러오는 중입니다.</p></section></div>
+<div id="gate"><section class="door glass" id="door"><h1>세특 기록장</h1><p id="gatemsg">기록장을 불러오는 중입니다.</p></section></div>
 <div id="app" hidden>
-<header><a class="logo" href="#drafts">세특 기록장</a>
-<nav aria-label="주 메뉴"><a href="#drafts">세특</a><a href="#activities">활동</a><a href="#notes">느낌</a><a href="#manage">관리</a></nav>
-<span id="sync" role="status"></span><button id="lock" class="onblue">잠그기</button><claude-share></claude-share></header>
+<header class="bar glass"><a class="logo" href="#drafts" aria-label="세특 기록장 첫 화면"></a><span id="sync" role="status"></span>
+<div class="tools"><button class="icon" data-cmd="find"></button><button class="icon" data-cmd="keys"></button><button class="icon" data-cmd="lock" id="lock"></button><claude-share></claude-share></div></header>
+<nav class="seg" data-seg="nav" aria-label="주 메뉴"><i class="lens"></i><a href="#drafts" data-tip="goDrafts">세특</a><a href="#activities" data-tip="goActs">활동</a><a href="#notes" data-tip="goNotes">느낌</a><a href="#manage" data-tip="goManage">관리</a></nav>
 <main id="main"></main>
+<input type="file" id="up" multiple hidden aria-label="문서 추가">
 </div>
-<dialog id="dlg" aria-live="polite"></dialog>
-<div id="toast" role="status" aria-live="polite"></div>
+<dialog id="dlg"></dialog>
+<div id="toast" class="glass" role="status" aria-live="polite" popover="manual"></div>
 <script src="core.js"></script>
+<script src="subjects.js"></script>
+<script src="mine.js"></script>
+<script src="keys.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
