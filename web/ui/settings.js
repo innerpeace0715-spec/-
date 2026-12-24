@@ -79,6 +79,8 @@ export function openAccount() {
   const draw = () => {
     const s = S.sync;
     if (s.email) return fill(body, h('div.card', null, h('div.rw', null, h('span.st', { class: s.state }), h('span.lb', null, s.email, h('small', null, syncText(s))))),
+      s.state === 'auth' && (() => { const again = input('비밀번호', { type: 'password', autocomplete: 'current-password' });
+        return h('form.card.padd', { onsubmit: e => e.preventDefault() }, h('p', null, '로그인이 만료되었습니다. 비밀번호를 다시 입력하면 이 기기에서 바꾼 내용까지 그대로 이어집니다.'), again, h('button.tb.pri', { type: 'submit', onclick: e => busy(e.currentTarget, async () => { await backend.call('signIn', s.email, again.value, false); toast('다시 연결했습니다'); draw(); }) }, '다시 로그인')); })(),
       h('h2.gh', null, '다른 기기 연결'), h('div.card.padd', null, h('p', null, '다른 기기의 하루캘린더에서 ‘계정 연결하기’를 열고 아래 연결 코드를 붙여넣은 뒤, 같은 이메일로 로그인하세요.'), h('code', null, s.code), h('button.tb.pri', { type: 'button', onclick: () => copy(s.code, '연결 코드를 복사했습니다') }, '연결 코드 복사'), h('small', null, '코드에는 비밀번호가 들어 있지 않습니다.')),
       h('div.card', null, h('button.rw.link.danger', { type: 'button', onclick: async () => { const v = await ask('로그아웃할까요?', [['취소', null], ['로그아웃', 1, 'danger']], s.pending ? `아직 올리지 못한 변경 ${s.pending}건이 사라집니다.` : '이 기기에 저장된 일정이 지워집니다. 서버의 일정은 그대로 남습니다.'); if (v) { await backend.call('signOut'); draw(); } } }, h('span.lb', null, '로그아웃'))));
     if (!s.configured) {

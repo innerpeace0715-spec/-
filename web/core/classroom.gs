@@ -45,15 +45,22 @@ function run_() {
       if (!due) return; // 기한이 없어졌으면 아래에서 정리한다
       found[id] = true;
       var src = { course: course.id, name: course.name, title: w.title, due: due.text, url: w.alternateLink || '', done: subs[w.id] === 'TURNED_IN' || subs[w.id] === 'RETURNED' };
-      var now = JSON.stringify(src), was = seen[id] ? JSON.parse(seen[id]) : null;
+      var now = JSON.stringify(src), was = null, f = {}, skip = '~' + now;
       if (seen[id] === now) return;
-      if (!was && (src.done || due.ms < Date.now())) return; // 이미 끝난 과제는 새로 만들지 않는다
-      var f = {};
+      if (seen[id] && seen[id].charAt(0) !== '~') was = JSON.parse(seen[id]);
+      else if (seen[id] === skip && (src.done || due.ms < Date.now())) return;
+      else {
+        // 처음 보는 과제. 다시 설치했거나 한번 지워졌던 과제라면 서버에 남은 기록과 비교해, 앱에서 고친 내용을 되돌리지 않는다
+        var old = get_(token, id);
+        if (old && old.f.src) { was = JSON.parse(old.f.src); if (old.f.del === true && /-classrm$/.test(old.c.del)) f.del = null; }
+      }
+      if (!was && (src.done || due.ms < Date.now())) { props.setProperty(id, skip); return; } // 이미 끝난 과제는 새로 만들지 않는다
       if (!was || was.title !== src.title) f.title = src.title;
       if (!was || was.due !== src.due) f.w = { s: src.due, r: null };
       if (!was || was.name !== src.name) f.loc = src.name;
       if (!was || was.url !== src.url) f.url = src.url;
       if (!was || was.done !== src.done) f.done = src.done ? new Date().toISOString() : null;
+      f.src = now;
       upsert_(token, id, 'task', f, { cal: 'gc-cal', al: CONFIG.alarms, notes: '', del: null });
       props.setProperty(id, now); count++;
     });
@@ -61,6 +68,7 @@ function run_() {
   // 선생님이 지웠거나 기한을 없앤 과제
   Object.keys(seen).forEach(function (id) {
     if (id === 'gc-cal' || found[id]) return;
+    if (seen[id].charAt(0) === '~') { props.deleteProperty(id); return; }
     var was = JSON.parse(seen[id]);
     if (!okCourses[was.course]) return;
     upsert_(token, id, 'task', { del: true }, null);
@@ -75,11 +83,11 @@ function pages_(fetch, key) {
   return out;
 }
 
-/** 클래스룸의 기한은 UTC. 시각이 없으면 그날 23:59 로 본다 */
+/** 클래스룸의 기한은 UTC. 값이 0 인 항목은 응답에서 빠지므로 dueTime 이 {} 이면 00:00 UTC, 곧 한국 오전 9시다 */
 function due_(w) {
   var d = w.dueDate, t = w.dueTime;
   if (!d || !d.year) return null;
-  if (!t || (t.hours === undefined && t.minutes === undefined)) {
+  if (!t) {
     var s = d.year + '-' + ('0' + d.month).slice(-2) + '-' + ('0' + d.day).slice(-2) + 'T23:59';
     return { text: s, ms: Date.parse(s + ':00+09:00') };
   }
@@ -87,9 +95,12 @@ function due_(w) {
   return { text: Utilities.formatDate(new Date(ms), 'Asia/Seoul', "yyyy-MM-dd'T'HH:mm"), ms: ms };
 }
 
+function itemUrl_(token, id) { return CONFIG.dbUrl + '/users/' + CONFIG.owner + '/items/' + id + '.json?' + (CONFIG.ns ? 'ns=' + CONFIG.ns + '&' : '') + 'auth=' + token; }
+function get_(token, id) { var v = JSON.parse(http_(itemUrl_(token, id), { method: 'get' }).getContentText()); return v ? JSON.parse(v.d) : null; }
+
 /** 앱의 필드별 병합 규칙에 맞춰 쓴다. 앱에서 고친 알림·메모는 건드리지 않는다 */
 function upsert_(token, id, type, fields, onCreate) {
-  var url = CONFIG.dbUrl + '/users/' + CONFIG.owner + '/items/' + id + '.json?' + (CONFIG.ns ? 'ns=' + CONFIG.ns + '&' : '') + 'auth=' + token;
+  var url = itemUrl_(token, id);
   for (var n = 0; n < 5; n++) {
     var cur = JSON.parse(http_(url, { method: 'get' }).getContentText());
     var rec = cur ? JSON.parse(cur.d) : { id: id, t: type, f: {}, c: {} }, ms = Date.now(), cnt = 0;

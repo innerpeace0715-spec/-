@@ -16,7 +16,8 @@ export function fields(x) {
 export const create = x => { const id = newId(); return [{ id, t: x.t, f: { ...fields(x), ...(x.t === 'task' ? { done: null } : {}) } }]; };
 
 const eq = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-const shiftRule = (r, n) => (r && r.f === 'W' && r.d ? { ...r, d: r.d.map(d => (((d + n) % 7) + 7) % 7).sort((a, b) => a - b) } : r);
+/** 반복을 n일 옮긴다. 종료일도 함께 옮겨야 마지막 회차가 잘리지 않는다 */
+const shiftRule = (r, n) => (r && n ? { ...r, ...(r.f === 'W' && r.d ? { d: r.d.map(d => (((d + n) % 7) + 7) % 7).sort((a, b) => a - b) } : {}), ...(r.u ? { u: fmtDay(parseDay(r.u) + n) } : {}) } : r);
 const isFirst = (rec, occ) => { const s = parseDay(rec.f.w.s), o = parseDay(occ); return !expand(s, rec.f.w.r, s, o - 1).length; };
 
 /** 기존 레코드 수정. scope: 'all' | 'one' | 'after' (반복일 때만 의미가 있다) */

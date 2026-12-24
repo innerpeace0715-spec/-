@@ -36,6 +36,11 @@ class CoreTest {
         assertEquals(1, AlarmBook(JSONObject().put("since", ms("2030-01-01T00:00"))).take(s.snapshot(), ms("2030-01-01T12:00")).missed.size)
         b.snooze(r.ring, 5, ms("2030-01-01T09:10")); s.commit(listOf(JSONObject("""{"id":"a","t":"event","f":{"del":true}}"""))); assertTrue(b.take(s.snapshot(), ms("2030-01-01T09:16")).ring.isEmpty())
     }
+    @Test fun `시계를 미래로 돌렸다 되돌려도 알림이 울린다`() {
+        val s = Store(tmp(), seed); val b = AlarmBook(JSONObject().put("since", 0)); val now = System.currentTimeMillis() / 60_000 * 60_000 + 3_600_000; val t = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime().toString().take(16)
+        s.commit(listOf(JSONObject("{\"id\":\"a\",\"t\":\"event\",\"f\":{\"title\":\"A\",\"w\":{\"s\":\"$t\",\"e\":\"$t\",\"a\":false,\"r\":null},\"al\":[0]}}")))
+        b.take(s.snapshot(), now - 1_000_000); b.take(s.snapshot(), now + 40 * DAY); b.take(s.snapshot(), now - 900_000); assertEquals(now, b.next(s.snapshot(), now - 900_000)); assertEquals(1, b.take(s.snapshot(), now + 1000).ring.size)
+    }
     @Test fun `저장 후 복원, 깨진 파일은 직전본으로`() {
         val f = File.createTempFile("haru", ".json"); f.delete(); val s = Store(JsonFile(f), seed)
         s.commit(listOf(JSONObject("""{"id":"a","t":"event","f":{"title":"하나"}}"""))); s.flush(); s.commit(listOf(JSONObject("""{"id":"b","t":"event","f":{"title":"둘"}}"""))); s.flush()

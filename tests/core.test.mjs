@@ -82,6 +82,11 @@ test('엔진: 한 번만 울리고, 꺼져 있던 동안의 알림은 놓친 알
   e.snooze(rung.filter(x => x.id === 'a'), 5); e.store.commit([{ id: 'a', t: 'event', f: { del: true } }]); rung.length = 0;
   e.tick(e.snoozed[0].wake + 1); assert.ok(!rung.some(x => x.id === 'a'), '삭제한 일정은 다시 울리지 않음');
 });
+test('시계를 미래로 돌렸다 되돌려도 알림이 울린다', async () => {
+  const { e, rung } = await mkEngine(), now = Math.ceil(Date.now() / 6e4) * 6e4, w = ms => ({ s: local(ms), e: local(ms), a: false, r: null });
+  put(e, 'a', w(now + 36e5)); e.tick(now); e.tick(now + 30 * 864e5); rung.length = 0; e.tick(now + 1000); e.tick(now + 36e5 + 1000); assert.deepEqual(rung.map(x => x.id), ['a']);
+  const g = await mkEngine(); g.e.store.clock.recv((now + 30 * 864e5).toString(36).padStart(9, '0') + '-0000-aaaaaaaa'); put(g.e, 'b', w(now + 36e5)); g.e.tick(now); g.e.tick(now + 36e5 + 1000); assert.deepEqual(g.rung.map(x => x.id), ['b'], '미래 시각이 섞인 기기');
+});
 test('저장소 복원', async () => {
   const { e, kv } = await mkEngine(); put(e, 'z', { s: '2026-12-24', e: '2026-12-24', a: true, r: null });
   const b = await mkEngine(kv); assert.equal(b.e.store.recs.get('z').f.title, 'z'); assert.equal(b.e.store.recs.size, 5);
@@ -116,6 +121,9 @@ test('반복 일정 편집 범위', () => {
   assert.equal(days(apply(ed.update(rec, '2026-12-15', form(), 'after'))), '01A 03A 08A 15B 17B 22B 24B');
   assert.equal(days(apply(ed.update(rec, '2026-12-15', form(), 'all'))), '01B 03B 08B 15B 17B 22B 24B');
   assert.equal(days(apply(ed.update(rec, '2026-12-15', form({ sd: D('2026-12-16'), ed: D('2026-12-16') }), 'all'))), '02B 04B 09B 16B 18B 23B 25B');
+  const R = { ...rec, f: { title: 'A', w: { ...W, s: '2026-12-01T09:00', e: '2026-12-01T10:00', r: { f: 'W', i: 1, d: [2], u: '2026-12-22' } } } }, mv = { r: R.f.w.r, sd: D('2026-12-23'), ed: D('2026-12-23') };
+  const go = (occ, scope, x) => { const m = new Map([['e', structuredClone(R)]]); for (const { id, t, f } of ed.update(R, occ, form(x), scope)) { const r = m.get(id) || { id, t, f: {}, c: {} }; Object.assign(r.f, f); m.set(id, r); } return days(m); };
+  assert.equal(go('2026-12-22', 'all', mv), '02B 09B 16B 23B'); assert.equal(go('2026-12-22', 'after', mv), '01A 08A 15A 23B');
   assert.equal(days(apply(ed.remove(rec, '2026-12-15', 'one'))), '01A 03A 08A 17A 22A 24A');
   assert.equal(days(apply(ed.remove(rec, '2026-12-15', 'after'))), '01A 03A 08A');
   assert.equal(days(apply(ed.remove(rec, '2026-12-01', 'after'))), '');

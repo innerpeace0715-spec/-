@@ -140,7 +140,7 @@ fun alarmsBetween(recs: Collection<Rec>, from: Long, to: Long, ignoreEdit: Boole
         val al = r.f.optJSONArray("al") ?: continue; if (al.length() == 0 || !r.alive || r.f.obj("w") == null) continue
         val ms = (0 until al.length()).map { al.getLong(it) }.distinct()
         val a = msDay(from + minOf(0, ms.min()) * 60_000, z).minusDays(1); val b = msDay(to + maxOf(0, ms.max()) * 60_000, z).plusDays(1)
-        val edited = if (ignoreEdit) 0 else maxOf(hlcMs(r.c.str("w")), hlcMs(r.c.str("al")))
+        val edited = (if (ignoreEdit) 0 else maxOf(hlcMs(r.c.str("w")), hlcMs(r.c.str("al")))).let { if (it > to) 0 else it } // 시계가 빠른 기기가 남긴 미래 시각은 믿지 않는다
         for (o in instances(r, a, b)) {
             if (o.done) continue; val start = toMs(o.s!!, o.sm, z)
             for (m in ms) { val at = start - m * 60_000; if (at > from && at <= to && at > edited) out.add(Alarm("${r.id}|${o.occ}|$m|$at", at, r.id, r.t, o.occ!!, start, o.all, r.title, r.f.str("loc") ?: "", r.f.str("as"), r.f.str("snd"))) }
@@ -159,17 +159,25 @@ class AlarmBook(j: JSONObject?) {
     var since: Long = j?.optLong("since") ?: System.currentTimeMillis()
     fun json(): JSONObject = JSONObject().put("fired", JSONObject(fired as Map<*, *>)).put("snoozed", JSONArray(snoozed.map { it.json() })).put("since", since)
 
+    private var seen = 0L
+    /** 기기 시계를 미래로 돌렸다가 되돌린 경우: 그 사이 '울렸다'고 적은 앞날의 알림을 되살린다 */
+    private fun rewind(now: Long): Boolean {
+        val ahead = fired.values.any { it > now }; val back = now < seen - 60_000; seen = now
+        if (!ahead && !back && since <= now) return false
+        fired.values.removeAll { it > now }; since = now; snoozed = snoozed.map { if (it.wake > now + 3 * 3_600_000L) it.waking(now) else it }; return true
+    }
     class Due(val ring: List<Alarm>, val missed: List<Alarm>, val changed: Boolean)
     fun take(recs: Map<String, Rec>, now: Long): Due {
+        val moved = rewind(now)
         val due = alarmsBetween(recs.values, maxOf(since, now - DAY), now).filter { it.key !in fired }; val woke = snoozed.filter { it.wake <= now }
-        if (due.isEmpty() && woke.isEmpty()) return Due(emptyList(), emptyList(), false)
+        if (due.isEmpty() && woke.isEmpty()) return Due(emptyList(), emptyList(), moved)
         for (a in due) fired[a.key] = a.at
         fired.entries.removeAll { it.value < now - 2 * DAY }; snoozed = snoozed.filter { it.wake > now }
         val ok = woke.filter { valid(recs, it) }
         return Due(due.filter { now - it.at <= LATE } + ok.filter { now - it.wake <= LATE }, due.filter { now - it.at > LATE } + ok.filter { now - it.wake > LATE }, true)
     }
     private fun valid(recs: Map<String, Rec>, a: Alarm): Boolean { val r = recs[a.id ?: return true] ?: return false; return alarmsBetween(listOf(r), a.at - 1, a.at, true).any { it.key == a.key } }
-    fun next(recs: Map<String, Rec>, now: Long): Long? = listOfNotNull(alarmsBetween(recs.values, now, now + 40 * DAY).firstOrNull { it.key !in fired }?.at, snoozed.minOfOrNull { it.wake }).minOrNull()
+    fun next(recs: Map<String, Rec>, now: Long): Long? = listOfNotNull(alarmsBetween(recs.values, now, now + 40 * DAY, true).firstOrNull { it.key !in fired }?.at, snoozed.minOfOrNull { it.wake }).minOrNull()
     fun snooze(l: List<Alarm>, min: Int, now: Long = System.currentTimeMillis()) { snoozed = snoozed + l.map { it.waking(now + min * 60_000L) } }
 }
 

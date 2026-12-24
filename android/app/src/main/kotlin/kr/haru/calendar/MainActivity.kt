@@ -72,7 +72,11 @@ class MainActivity : ComponentActivity() {
     }
     override fun onStart() { super.onStart(); Haru.hold("ui", true); if (ready) { js("document.dispatchEvent(new Event('visibilitychange'))"); platform() } }
     override fun onStop() { Haru.hold("ui", false); tone.stop(); super.onStop() }
-    override fun onResume() { super.onResume(); if (ready) platform() }
+    override fun onResume() {
+        super.onResume(); if (ready) platform()
+        // 알림 권한이 없어 알람 화면이 못 뜬 경우에도 앱을 열면 끌 수 있다
+        if (AlarmService.list.isNotEmpty() && AlarmActivity.shown == null) startActivity(Intent(this, AlarmActivity::class.java))
+    }
     override fun onDestroy() { Haru.ui.remove(events); io.shutdown(); web.destroy(); super.onDestroy() }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); take(i); if (ready) link?.let { js("__haruEv('link',$it)"); link = null } }
     override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); look() }

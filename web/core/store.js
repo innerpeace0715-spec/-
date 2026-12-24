@@ -6,6 +6,7 @@ export class Store {
   constructor(io, seed) { this.io = io; this.seed = seed; this.subs = new Set(); this.reset(newId().slice(0, 8)); }
 
   reset(node) {
+    this.epoch = (this.epoch || 0) + 1; // 로그아웃 전에 보낸 요청의 응답이 뒤늦게 섞이지 않게 구분한다
     this.recs = new Map(this.seed.map(r => [r.id, structuredClone(r)]));
     this.revs = {}; this.dirty = new Set(); this.cursor = 0; this.fullAt = 0; this.uid = null;
     this.clock = new Clock(node);
@@ -48,7 +49,8 @@ export class Store {
   }
 
   /** 서버에서 받은 [{ id, rec, rev, srv }] 를 병합한다 */
-  mergeRemote(list) {
+  mergeRemote(list, epoch = this.epoch) {
+    if (epoch !== this.epoch) return;
     const changed = [];
     for (const { id, rec, rev, srv } of list) {
       if (rev >= (this.revs[id] || 0)) this.revs[id] = rev;
@@ -63,6 +65,8 @@ export class Store {
     if (changed.length) this.emit(changed, false);
   }
 
+  /** 서버에서 방금 읽은 rev 를 그대로 믿는다. 서버가 초기화되어 작아진 경우에도 다시 올릴 수 있다 */
+  setRev(id, rev) { if (rev) this.revs[id] = rev; else delete this.revs[id]; }
   /** 업로드 성공. 전송 중에 다시 고쳐진 레코드는 dirty 로 남긴다 */
   pushed(sent) {
     for (const { id, rec, rev } of sent) {

@@ -42,7 +42,9 @@ class Store(private val file: JsonFile, private val seed: JSONArray) {
             cursor = s.optLong("cursor"); fullAt = s.optLong("fullAt"); uid = s.str("uid")
         }
     }
-    private fun reset() { recs = LinkedHashMap(); for (j in seed.objects()) Rec.of(JSONObject(j.toString()))?.let { recs[it.id] = it }; revs.clear(); dirty.clear(); cursor = 0; fullAt = 0; uid = null }
+    /** 로그아웃 전에 보낸 요청의 응답이 뒤늦게 섞이지 않게 구분한다 */
+    @Volatile var epoch = 0; private set
+    private fun reset() { epoch++; recs = LinkedHashMap(); for (j in seed.objects()) Rec.of(JSONObject(j.toString()))?.let { recs[it.id] = it }; revs.clear(); dirty.clear(); cursor = 0; fullAt = 0; uid = null }
 
     @Synchronized fun snapshot(): Map<String, Rec> = HashMap(recs)
     @Synchronized fun get(id: String) = recs[id]
@@ -74,9 +76,10 @@ class Store(private val file: JsonFile, private val seed: JSONArray) {
     }
     private fun same(a: Any?, b: Any?) = (a ?: JSONObject.NULL).toString() == (b ?: JSONObject.NULL).toString()
 
-    fun mergeRemote(list: List<Remote>) {
+    fun mergeRemote(list: List<Remote>, ep: Int = epoch) {
         if (list.isEmpty()) return; val changed = ArrayList<Rec>()
         synchronized(this) {
+            if (ep != epoch) return
             for (x in list) {
                 if (x.rev >= (revs[x.id] ?: 0)) revs[x.id] = x.rev
                 if (x.srv > cursor) cursor = x.srv
@@ -89,8 +92,9 @@ class Store(private val file: JsonFile, private val seed: JSONArray) {
         save(); if (changed.isNotEmpty()) listeners.forEach { it(changed, false) }
     }
     fun pushed(l: List<Sent>) { synchronized(this) { for (s in l) { if (s.rev > (revs[s.id] ?: 0)) revs[s.id] = s.rev; if (recs[s.id] === s.rec) dirty.remove(s.id) } }; save() }
-    @Synchronized fun forgetRev(id: String) { revs.remove(id) }
-    fun heal(have: Set<String>) { synchronized(this) { for (id in revs.keys.toList()) if (id !in have) { revs.remove(id); if (id in recs) dirty.add(id) }; fullAt = System.currentTimeMillis() }; save() }
+    /** 서버에서 방금 읽은 rev 를 그대로 믿는다. 서버가 초기화되어 작아진 경우에도 다시 올릴 수 있다 */
+    @Synchronized fun setRev(id: String, rev: Long?, ep: Int) { if (ep == epoch) if (rev != null) revs[id] = rev else revs.remove(id) }
+    fun heal(have: Set<String>, ep: Int = epoch) { synchronized(this) { if (ep != epoch) return; for (id in revs.keys.toList()) if (id !in have) { revs.remove(id); if (id in recs) dirty.add(id) }; fullAt = System.currentTimeMillis() }; save() }
     fun bind(u: String) { synchronized(this) { if (uid == u) return; uid = u; revs.clear(); cursor = 0; fullAt = 0; dirty.clear(); for (r in recs.values) if (r.c.keys().asSequence().any { r.c.getString(it).length > 9 }) dirty.add(r.id) }; save() }
     fun wipe() { synchronized(this) { reset() }; flush(); onWipe() }
     var onWipe: () -> Unit = {}

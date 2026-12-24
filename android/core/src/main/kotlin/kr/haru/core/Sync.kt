@@ -81,28 +81,31 @@ class Sync(private val store: Store, private val authGet: () -> JSONObject?, pri
     // ── 데이터 ──
     private fun decode(id: String, v: JSONObject?): Remote? = try { v?.str("d")?.let { Remote(id, Rec.of(JSONObject(it)), v.optLong("rev"), v.optLong("srv")) } } catch (_: Exception) { null }
     private fun parse(s: String): JSONObject? = if (s.isBlank() || s.trim() == "null") null else JSONObject(s)
-    private fun take(o: JSONObject?) { if (o != null) store.mergeRemote(o.keys().asSequence().mapNotNull { decode(it, o.obj(it)) }.toList()) }
+    private fun take(o: JSONObject?, ep: Int) { if (o != null) store.mergeRemote(o.keys().asSequence().mapNotNull { decode(it, o.obj(it)) }.toList(), ep) }
     private fun wire(s: Sent) = JSONObject().put("d", s.rec.json().toString()).put("rev", s.rev).put("srv", JSONObject().put(".sv", "timestamp"))
     private class Since(val full: Boolean, val q: Map<String, String>)
     private fun since(): Since { val now = System.currentTimeMillis(); val full = now - store.fullAt > DAY || now < store.fullAt; return Since(full, if (full) emptyMap() else mapOf("orderBy" to "\"srv\"", "startAt" to "${maxOf(0, store.cursor - 10_000)}")) }
 
     fun push() = pushLock.withLock {
+        val bad = HashSet<String>(); var err: SyncError? = null // 한 항목이 거절돼도 나머지는 계속 올린다
         while (true) {
-            val ids = store.dirtyIds(40); if (ids.isEmpty()) break; val sent = ids.map(store::body)
+            val ids = store.dirtyIds(40 + bad.size).filter { it !in bad }.take(40); if (ids.isEmpty()) break; val sent = ids.map(store::body)
             try { db("PATCH", "", body = JSONObject().also { o -> sent.forEach { o.put(it.id, wire(it)) } }.toString()); store.pushed(sent) }
-            catch (e: SyncError) { if (e.code != "denied") throw e; ids.forEach(::pushOne) }
+            catch (e: SyncError) { if (e.code != "denied" && e.code != "server") throw e; for (id in ids) try { pushOne(id) } catch (x: SyncError) { if (x.code != "server") throw x; bad.add(id); err = x } }
             report()
         }
+        err?.let { throw it }
     }
     private fun pushOne(id: String) {
+        val ep = store.epoch
         repeat(6) {
-            val cur = decode(id, parse(db("GET", "/$id"))); if (cur != null) store.mergeRemote(listOf(Remote(id, cur.rec, cur.rev, 0))) else store.forgetRev(id)
+            val cur = decode(id, parse(db("GET", "/$id"))); if (ep != store.epoch) return; if (cur != null) store.mergeRemote(listOf(Remote(id, cur.rec, cur.rev, 0)), ep); store.setRev(id, cur?.rev, ep)
             if (!store.isDirty(id)) return; val s = store.body(id)
             try { db("PUT", "/$id", body = wire(s).toString()); store.pushed(listOf(s)); return } catch (e: SyncError) { if (e.code != "denied") throw e; Thread.sleep(100 + Random.nextLong(400)) }
         }
         throw SyncError("server", "서버가 변경을 받지 않습니다. 데이터베이스 규칙을 확인해 주세요.")
     }
-    fun pull() { val s = since(); val o = parse(db("GET", "", s.q)); take(o); if (s.full) store.heal(o?.keys()?.asSequence()?.toSet() ?: emptySet()) }
+    fun pull() { val ep = store.epoch; val s = since(); val o = parse(db("GET", "", s.q)); take(o, ep); if (s.full) store.heal(o?.keys()?.asSequence()?.toSet() ?: emptySet(), ep) }
 
     /** 백그라운드용 1회 동기화. 실시간 연결이 살아 있으면 할 일이 없다 */
     fun once(): Boolean {
@@ -120,17 +123,16 @@ class Sync(private val store: Store, private val authGet: () -> JSONObject?, pri
     private inner class Loop : Thread("haru-sync") {
         @Volatile private var dead = false; @Volatile private var conn: HttpURLConnection? = null
         private val pusher = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { Thread(it, "haru-push").apply { isDaemon = true } }
-        @Volatile private var failed: Exception? = null
+        @Volatile private var failed: Exception? = null; @Volatile private var fail = 0
         init { isDaemon = true }
         fun quit() { dead = true; interrupt(); pusher.shutdown(); val c = conn; Thread { try { c?.disconnect() } catch (_: Exception) {} }.start() }
         fun kick() { if (this@Sync.state == "online" && !dead) up(150) }
-        private fun up(delay: Long) { try { pusher.schedule({ try { push(); last = System.currentTimeMillis(); if (!dead) report() } catch (e: Exception) { failed = e; try { conn?.disconnect() } catch (_: Exception) {} } }, delay, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: java.util.concurrent.RejectedExecutionException) {} }
+        private fun up(delay: Long) { try { pusher.schedule({ try { push(); fail = 0; last = System.currentTimeMillis(); if (!dead) report() } catch (e: Exception) { failed = e; try { conn?.disconnect() } catch (_: Exception) {} } }, delay, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: java.util.concurrent.RejectedExecutionException) {} }
 
         override fun run() {
-            var fail = 0
             while (!dead) {
                 failed = null; var err: Exception? = null
-                try { if (this@Sync.state != "online") report("connecting"); stream { fail = 0; last = System.currentTimeMillis(); report("online"); up(0) } } catch (e: Exception) { err = e }
+                try { if (this@Sync.state != "online") report("connecting"); stream { last = System.currentTimeMillis(); report("online"); up(0) } } catch (e: Exception) { err = e }
                 if (dead) return; val e = failed ?: err
                 when ((e as? SyncError)?.code ?: if (e != null) "net" else "") {
                     "auth" -> { synchronized(this@Sync) { if (loop === this) loop = null }; report("auth", e!!.message!!); return }
@@ -140,7 +142,7 @@ class Sync(private val store: Store, private val authGet: () -> JSONObject?, pri
             }
         }
         private fun stream(ready: () -> Unit) {
-            val s = since(); var i = 0; var c: HttpURLConnection
+            val ep = store.epoch; val s = since(); var i = 0; var c: HttpURLConnection
             while (true) {
                 c = open(url("", s.q, i > 0), "GET", null, read = 75_000); c.setRequestProperty("Accept", "text/event-stream"); conn = c
                 if (dead) { c.disconnect(); return }
@@ -156,8 +158,8 @@ class Sync(private val store: Store, private val authGet: () -> JSONObject?, pri
                         if (line.startsWith("event:")) { ev = line.substring(6).trim(); if (ev == "auth_revoked") { token = null; return }; if (ev == "cancel") throw SyncError("denied", "cancel") }
                         else if (line.startsWith("data:") && (ev == "put" || ev == "patch")) {
                             val j = JSONObject(line.substring(5)); val key = j.getString("path").trimStart('/'); val v = j.obj("data")
-                            if (key.isEmpty()) { take(v); if (first && s.full) store.heal(v?.keys()?.asSequence()?.toSet() ?: emptySet()) }
-                            else if (!key.contains('/')) { if (v != null) take(JSONObject().put(key, v)) } else { val id = key.substringBefore('/'); parse(db("GET", "/$id"))?.let { take(JSONObject().put(id, it)) } }
+                            if (key.isEmpty()) { take(v, ep); if (first && s.full) store.heal(v?.keys()?.asSequence()?.toSet() ?: emptySet(), ep) }
+                            else if (!key.contains('/')) { if (v != null) take(JSONObject().put(key, v), ep) } else { val id = key.substringBefore('/'); parse(db("GET", "/$id"))?.let { take(JSONObject().put(id, it), ep) } }
                             if (first) { first = false; ready() } else { last = System.currentTimeMillis(); report(); if (store.pending() > 0) up(150) }
                         }
                     }

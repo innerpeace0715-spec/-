@@ -120,7 +120,7 @@ export class Sync {
     if (!v || typeof v.d !== 'string') return null;
     try { return { id, rec: JSON.parse(v.d), rev: v.rev || 0, srv: typeof v.srv === 'number' ? v.srv : 0 }; } catch { return null; }
   }
-  take(obj) { this.store.mergeRemote(Object.entries(obj || {}).map(([id, v]) => this.decode(id, v)).filter(Boolean)); }
+  take(obj, epoch) { this.store.mergeRemote(Object.entries(obj || {}).map(([id, v]) => this.decode(id, v)).filter(Boolean), epoch); }
   /** 전체를 받았는데 서버에 없는 레코드가 있으면(DB 초기화 등) 다시 올린다 */
   heal(all) {
     for (const id of Object.keys(this.store.revs)) if (!all?.[id]) { delete this.store.revs[id]; if (this.store.recs.has(id)) this.store.dirty.add(id); }
@@ -141,22 +141,26 @@ export class Sync {
     return (this.pushing = p);
   }
   async pushAll() {
-    while (this.store.dirty.size) {
-      const sent = [...this.store.dirty].slice(0, CHUNK).map(id => this.body(id));
+    const bad = new Set(); let err; // 한 항목이 거절돼도 나머지는 계속 올린다
+    for (;;) {
+      const sent = [...this.store.dirty].filter(id => !bad.has(id)).slice(0, CHUNK).map(id => this.body(id));
+      if (!sent.length) break;
       try {
         await this.db('PATCH', '', {}, Object.fromEntries(sent.map(s => [s.id, s.v])));
         this.store.pushed(sent);
       } catch (e) {
-        if (e.code !== 'denied') throw e;
-        for (const s of sent) await this.pushOne(s.id);
+        if (e.code !== 'denied' && e.code !== 'server') throw e;
+        for (const s of sent) try { await this.pushOne(s.id); } catch (x) { if (x.code !== 'server') throw x; bad.add(s.id); err = x; }
       }
       this.report();
     }
+    if (err) throw err;
   }
   async pushOne(id) {
-    for (let n = 0; n < 6; n++) {
+    for (let n = 0, ep = this.store.epoch; n < 6; n++) {
       const cur = this.decode(id, await this.db('GET', '/' + id, {}));
-      if (cur) this.store.mergeRemote([{ ...cur, srv: 0 }]); else delete this.store.revs[id];
+      if (ep !== this.store.epoch) return;
+      if (cur) this.store.mergeRemote([{ ...cur, srv: 0 }]); this.store.setRev(id, cur?.rev);
       if (!this.store.dirty.has(id)) return;
       const s = this.body(id);
       try { await this.db('PUT', '/' + id, {}, s.v); this.store.pushed([s]); return; }
@@ -165,8 +169,8 @@ export class Sync {
     throw new SyncError('server', '서버가 변경을 받지 않습니다. 데이터베이스 규칙을 확인해 주세요.');
   }
   async pull() {
-    const { full, q } = this.since();
-    const v = await this.db('GET', '', q);
+    const { full, q } = this.since(), ep = this.store.epoch;
+    const v = await this.db('GET', '', q); if (ep !== this.store.epoch) return;
     this.take(v);
     if (full) { this.heal(v); this.store.fullAt = Date.now(); this.store.save(); }
     this.last = Date.now();
@@ -195,9 +199,9 @@ export class Sync {
         if (this.state !== 'online') this.report('connecting');
         await this.stream(conn, () => {
           if (signal.aborted) return;
-          fail = 0; this.last = Date.now(); this.report('online');
+          this.last = Date.now(); this.report('online');
           this.wake = kill;
-          this.push().then(() => { this.last = Date.now(); this.report(); }).catch(e => { failed = e; kill(); });
+          this.push().then(() => { fail = 0; this.last = Date.now(); this.report(); }).catch(e => { failed = e; kill(); });
         });
       } catch (e) { failed ||= e; }
       signal.removeEventListener('abort', kill); kill();
@@ -212,7 +216,7 @@ export class Sync {
 
   /** SSE 한 번 연결. 첫 데이터가 병합되면 ready() */
   async stream(conn, ready) {
-    const { full, q } = this.since();
+    const { full, q } = this.since(), ep = this.store.epoch;
     let dog; const pet = () => { clearTimeout(dog); dog = setTimeout(() => conn.abort(), DEAD_AFTER); };
     pet();
     try {
@@ -232,11 +236,12 @@ export class Sync {
         pet(); buf += dec.decode(value, { stream: true });
         for (let i; (i = buf.indexOf('\n\n')) >= 0; buf = buf.slice(i + 2)) {
           const ev = /^event: ?(.*)$/m.exec(buf.slice(0, i))?.[1], data = /^data: ?(.*)$/m.exec(buf.slice(0, i))?.[1];
+          if (ep !== this.store.epoch) return;
           if (ev === 'put' || ev === 'patch') {
             const { path, data: v } = JSON.parse(data), key = path.slice(1);
             if (!key) { this.take(v); if (first && full) this.heal(v); }
             else if (!key.includes('/')) { if (v) this.take({ [key]: v }); }
-            else { const id = key.split('/')[0]; const cur = await this.db('GET', '/' + id, {}); if (cur) this.take({ [id]: cur }); }
+            else { const id = key.split('/')[0]; const cur = await this.db('GET', '/' + id, {}); if (cur) this.take({ [id]: cur }, ep); }
             if (first) { first = false; if (full) { this.store.fullAt = Date.now(); this.store.save(); } ready(); }
             else { this.last = Date.now(); this.report(); if (this.store.dirty.size) this.kick(); }
           } else if (ev === 'auth_revoked') { this.token = null; return; }

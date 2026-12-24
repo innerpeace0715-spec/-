@@ -22,6 +22,9 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import java.time.LocalDateTime
 import kotlin.math.hypot
 import kotlin.math.min
@@ -37,7 +40,9 @@ class AlarmActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b); setShowWhenLocked(true); setTurnScreenOn(true)
         // 상태 표시줄까지 숨기면 시스템이 '전체 화면 보기' 안내창으로 알람을 가리므로, 숨기지 않고 그 아래까지 그린다
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT < 35) @Suppress("DEPRECATION") { window.statusBarColor = Color.TRANSPARENT; window.navigationBarColor = Color.TRANSPARENT }
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         snooze = Haru.settings.optInt("snoozeMin", 5)
         if (AlarmService.list.isEmpty()) { finishAndRemoveTask(); return }
         shown = this; draw()
@@ -66,10 +71,12 @@ class AlarmActivity : Activity() {
         fun btn(v: TextView, w: Int, f: () -> Unit) = v.apply { minWidth = dp(w); height = dp(58); setOnClickListener { f() } }
         val snz = rowOf(btn(text("−", 22f), 56) { adj(-1) }.apply { contentDescription = "줄이기" }, btn(go, 130) { AlarmService.act(this, "snooze", snooze) }, btn(text("+", 22f), 56) { adj(1) }.apply { contentDescription = "늘리기" }).apply { background = pill() }
         val acts = rowOf(snz); if (l.size == 1 && a.t == "task" && a.id != null) acts.addView(btn(text("✓  완료", 16f, true), 110) { AlarmService.act(this, "done") }.apply { background = pill() }, LinearLayout.LayoutParams(-2, dp(58)).apply { marginStart = dp(12) })
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(if (short) 28 else 64), dp(24), dp(if (short) 24 else 56)); setBackgroundResource(R.drawable.alarm_bg) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundResource(R.drawable.alarm_bg) }
+        // 태블릿의 작업 표시줄이 버튼을 가리지 않게 한다
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, i -> val s = i.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()); v.setPadding(dp(24) + s.left, dp(if (short) 8 else 36) + s.top, dp(24) + s.right, dp(if (short) 12 else 32) + s.bottom); i }
         fun gap(w: Float) = root.addView(View(this), LinearLayout.LayoutParams(1, 0, w))
         root.addView(date); root.addView(rowOf(ap, clock).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL }); gap(1f); root.addView(mid, LinearLayout.LayoutParams(-1, -2)); gap(1.4f)
-        val k = dp(if (short) 150 else 210); root.addView(Knob(this) { AlarmService.act(this, "dismiss") }, LinearLayout.LayoutParams(k, k)); root.addView(acts, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(if (short) 6 else 22) }); setContentView(root)
+        val k = dp(if (short) 150 else 210); root.addView(Knob(this) { AlarmService.act(this, "dismiss") }, LinearLayout.LayoutParams(k, k)); root.addView(text("밀어서 끄기", 14f, alpha = .75f)); root.addView(acts, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(if (short) 6 else 22) }); setContentView(root)
     }
     companion object { var shown: AlarmActivity? = null; private set }
 }

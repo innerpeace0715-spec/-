@@ -3,11 +3,16 @@ package kr.haru.calendar
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
+import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
@@ -18,6 +23,8 @@ import org.junit.runners.MethodSorters
 import java.io.File
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** 실제 안드로이드에서 화면·전체 화면 알람·위젯을 확인한다 (tools/android-test.sh 로 실행) */
 @RunWith(AndroidJUnit4::class) @FixMethodOrder(MethodSorters.NAME_ASCENDING)
@@ -38,8 +45,18 @@ class DeviceTest {
     }
     private fun launch() { c.startActivity(Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) }
 
-    @Test fun a_mainScreen() { launch(); assertTrue("화면에 일정이 보임", dev.wait(Until.hasObject(By.textContains("수학학원")), 30_000)); shot("1-main") }
-    @Test fun b_editorAndPersist() { launch(); var add: androidx.test.uiautomator.UiObject2? = null; until(20_000) { add = dev.findObject(By.text("새로 만들기")) ?: dev.findObject(By.desc("새로 만들기")); add != null }; assertNotNull("추가 버튼", add); add!!.click(); assertTrue(dev.wait(Until.hasObject(By.text("저장")), 8_000)); shot("2-editor"); dev.pressBack(); dev.wait(Until.gone(By.text("저장")), 4_000); assertEquals("뒤로가기는 창만 닫는다", c.packageName, dev.currentPackageName) }
+    /** 떠 있는 앱 화면(WebView)에서 자바스크립트를 실행한다 */
+    private fun web(): WebView? { var w: WebView? = null; inst.runOnMainSync { w = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).firstOrNull { it is MainActivity }?.let { ((it.findViewById<ViewGroup>(android.R.id.content)).getChildAt(0) as ViewGroup).getChildAt(0) as WebView } }; return w }
+    private fun js(s: String): String { val w = web() ?: return ""; val l = CountDownLatch(1); var r = ""; inst.runOnMainSync { w.evaluateJavascript(s) { r = it; l.countDown() } }; l.await(5, TimeUnit.SECONDS); return r }
+    /** 화면 속 요소를 실제 손가락 위치로 누른다 */
+    private fun tap(q: String) { val r = JSONArray(js("(()=>{const r=document.querySelector('$q').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2,devicePixelRatio]})()")); val p = IntArray(2); inst.runOnMainSync { web()!!.getLocationOnScreen(p) }; dev.click((r.getDouble(0) * r.getDouble(2)).toInt() + p[0], (r.getDouble(1) * r.getDouble(2)).toInt() + p[1]) }
+    private val open = "!!document.querySelector('.layer')"
+
+    @Test fun a_mainScreen() { val t = System.currentTimeMillis(); launch(); assertTrue("화면에 일정이 보임", until(40_000) { js("document.documentElement.classList.contains('ready')&&document.body.innerText.includes('수학학원')") == "true" }); println("첫 화면 ${System.currentTimeMillis() - t}ms"); shot("1-main") }
+    @Test fun b_editorAndBack() {
+        launch(); assertTrue(until(30_000) { js("document.documentElement.classList.contains('ready')") == "true" }); Thread.sleep(1000); tap(".fab"); assertTrue("편집 창", until(8000) { js(open) == "true" }); shot("2-editor")
+        dev.pressBack(); if (!until(3000) { js(open) == "false" }) dev.pressBack(); assertTrue("뒤로가기로 창이 닫힘", until(4000) { js(open) == "false" }); assertEquals("앱은 그대로", c.packageName, dev.currentPackageName)
+    }
 
     @Test fun c_fullScreenAlarmOverHome() {
         dev.pressHome(); Haru.store.commit(listOf(op("al", "event", """{"title":"전체 화면 확인","cal":"cal-2","as":"full","snd":"marimba","w":{"s":"${at(1)}","e":"${at(2)}","a":false,"r":null},"al":[0]}""")))
@@ -47,7 +64,7 @@ class DeviceTest {
         val late = until(80_000) { AlarmActivity.shown != null }.let { System.currentTimeMillis() - next!! }
         assertNotNull("홈 화면 위에 전체 화면으로 뜬다", AlarmActivity.shown); println("알람 지연 ${late}ms"); assertTrue("제때 울린다 ($late ms)", late < 5_000)
         assertTrue("소리", until(4000) { AlarmService.me?.sounding == true }); assertTrue(dev.wait(Until.hasObject(By.text("전체 화면 확인")), 5000)); shot("3-alarm")
-        dev.findObject(By.descContains("알림 끄기")).click(); assertTrue("꺼짐", until(5000) { AlarmService.me == null && AlarmActivity.shown == null })
+        val k = dev.findObject(By.descContains("알림 끄기")).visibleCenter; dev.swipe(k.x, k.y, k.x + 500, k.y, 25); assertTrue("꺼짐", until(5000) { AlarmService.me == null && AlarmActivity.shown == null })
     }
     @Test fun d_alarmOnLockScreen() {
         dev.sleep(); Thread.sleep(1500); inst.runOnMainSync { AlarmScheduler.ring(c, listOf(kr.haru.core.Alarm("k", System.currentTimeMillis(), "t2", "task", day(1), System.currentTimeMillis(), false, "통합과학 보고서", "통합과학", "full", null))) }

@@ -47,6 +47,7 @@ export class Engine {
 
   /** 지금 처리할 알림을 판정한다. 수 초마다, 그리고 데이터가 바뀔 때 호출한다 */
   tick(now = Date.now()) {
+    this.rewind(now);
     const due = alarmsBetween(this.store.recs.values(), Math.max(this.since, now - DAY), now).filter(a => !(a.key in this.fired));
     const woke = this.snoozed.filter(a => a.wake <= now);
     if (!due.length && !woke.length) return;
@@ -60,6 +61,13 @@ export class Engine {
     for (const a of ok) (now - a.wake > LATE ? missed : ring).push(a);
     if (ring.length) this.onRing(ring);
     if (missed.length) this.onMissed(missed);
+  }
+  /** 기기 시계를 미래로 돌렸다가 되돌린 경우: 그 사이 '울렸다'고 적은 앞날의 알림을 되살린다 */
+  rewind(now) {
+    const ahead = Object.keys(this.fired).filter(k => this.fired[k] > now), back = this.seen && now < this.seen - 6e4; this.seen = now;
+    if (!ahead.length && !back && this.since <= now) return;
+    for (const k of ahead) delete this.fired[k];
+    this.since = now; this.snoozed = this.snoozed.map(a => (a.wake > now + 3 * 36e5 ? { ...a, wake: now } : a)); this.saveAlarm();
   }
   /** 다시 울림 대기 중에 지워지거나 완료되거나 시간이 바뀐 일정은 울리지 않는다 */
   valid(a) {

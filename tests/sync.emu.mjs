@@ -80,13 +80,20 @@ test('로그아웃하면 기기에서 지워지고, 틀린 비밀번호는 안�
   const [a, , , m] = await trio(); a.set('s', { title: 's' }); await online(a); await a.e.signOut(); assert.equal(a.e.store.recs.size, 4);
   await assert.rejects(a.e.signIn(m, 'wrongpass1'), /맞지 않습니다/); await a.e.signIn(m, 'secret12'); await until(() => a.get('s'), '복원');
 });
+test('서버가 초기화되어도 멈추지 않는다', async () => {
+  const [a, b] = await trio(); for (let i = 0; i < 4; i++) { a.set('z', { title: 'v' + i }); await online(a); } await until(() => b.get('z')?.title === 'v3', '전파');
+  b.offline(); const i = await a.tok(), url = `http://127.0.0.1:9000/users/${i.uid}/items.json?ns=demo-haru-default-rtdb`;
+  assert.equal((await fetch(url, { method: 'DELETE', headers: { Authorization: 'Bearer owner' } })).status, 200);
+  a.e.store.fullAt = 0; a.e.sync.restart(); await until(() => a.e.store.revs.z === 1, 'A 가 다시 올림'); await online(a);
+  b.set('z', { loc: 'B에서' }); b.set('new', { title: 'B 새 일정' }); b.online(); await until(() => a.get('new') && a.get('z').loc === 'B에서', 'B 도 다시 올림');
+});
 test('클래스룸 스크립트: 등록·기한 변경·제출·삭제, 앱에서 고친 알림 보존, 권한 제한', async () => {
   const [a, b] = await trio(); a.set('private', { title: '개인' }); await online(a);
   const code = await makeScript(await a.tok(), fs.readFileSync(new URL('../web/core/classroom.gs', import.meta.url), 'utf8'), [1440, 180]);
   assert.equal(await linked(await a.tok()), true);
   const y = new Date().getUTCFullYear() + 1;
   const work = [{ id: '1', title: '독후감', alternateLink: 'https://classroom.google.com/x', dueDate: { year: y, month: 3, day: 5 }, dueTime: { hours: 14, minutes: 59 } },
-    { id: '2', title: '시각 없음', dueDate: { year: y, month: 3, day: 6 } }, { id: '3', title: '기한 없음' }, { id: '4', title: '지난 과제', dueDate: { year: 2020, month: 1, day: 1 }, dueTime: { hours: 1 } }];
+    { id: '2', title: '오전 9시', dueDate: { year: y, month: 3, day: 6 }, dueTime: {} }, { id: '3', title: '기한 없음' }, { id: '4', title: '지난 과제', dueDate: { year: 2020, month: 1, day: 1 }, dueTime: { hours: 1 } }];
   const subs = [{ courseWorkId: '1', state: 'CREATED' }], props = {}, trig = [];
   const ctx = vm.createContext({ console, Date, JSON, Logger: { log() {} }, Utilities: { sleep() {}, formatDate: (d, tz, f) => new Date(d.getTime() + 9 * 36e5).toISOString().slice(0, 16) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
@@ -98,12 +105,17 @@ test('클래스룸 스크립트: 등록·기한 변경·제출·삭제, 앱에�
   run('install'); assert.equal(trig.length, 1);
   await until(() => b.get('gc-1') && b.get('gc-2'), '과제 등록');
   assert.deepEqual([b.get('gc-1').title, b.get('gc-1').w.s, b.get('gc-1').loc, b.get('gc-1').al, b.get('gc-1').cal], ['독후감', `${y}-03-05T23:59`, '국어', [1440, 180], 'gc-cal']);
-  assert.equal(b.get('gc-2').w.s, `${y}-03-06T23:59`); assert.ok(!b.get('gc-3') && !b.get('gc-4')); assert.equal(b.get('gc-cal').name, '클래스룸');
+  assert.equal(b.get('gc-2').w.s, `${y}-03-06T09:00`); assert.ok(!b.get('gc-3') && !b.get('gc-4')); assert.equal(b.get('gc-cal').name, '클래스룸');
   b.set('gc-1', { al: [60], notes: '내 메모' }, 'task'); await online(b);
   work[0].dueDate.day = 9; run('syncClassroom'); await until(() => a.get('gc-1').w.s.startsWith(`${y}-03-09`), '기한 변경');
   assert.deepEqual(a.get('gc-1').al, [60]); assert.equal(a.get('gc-1').notes, '내 메모');
   subs[0].state = 'TURNED_IN'; run('syncClassroom'); await until(() => a.get('gc-1').done, '제출 → 완료');
   work.splice(1, 1); run('syncClassroom'); await until(() => a.get('gc-2').del === true, '삭제된 과제');
+  work.push({ id: '2', title: '오전 9시', dueDate: { year: y, month: 3, day: 7 }, dueTime: { hours: 1 } }); run('syncClassroom');
+  await until(() => a.get('gc-2').del === null && a.get('gc-2').w.s === `${y}-03-07T10:00`, '기한이 다시 생긴 과제');
+  a.e.store.commit([{ id: 'gc-2', t: 'task', f: { del: true } }]); subs[0].state = 'CREATED'; run('syncClassroom'); await until(() => a.get('gc-1').done === null, '제출 취소');
+  a.set('gc-1', { title: '내가 바꾼 제목', done: '2026-01-01' }, 'task'); await online(a); run('install'); await new Promise(r => setTimeout(r, 300));
+  assert.deepEqual([a.get('gc-1').title, a.get('gc-1').done, a.get('gc-1').al, a.get('gc-2').del], ['내가 바꾼 제목', '2026-01-01', [60], true], '재설치해도 앱에서 고친 내용과 삭제를 유지');
   const conf = JSON.parse(/var CONFIG = (\{[\s\S]*?\n\});/.exec(code)[1]);
   const s = await (await fetch(`http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: conf.email, password: conf.password, returnSecureToken: true }) })).json();
   for (const p of ['items', 'items/private']) assert.equal((await fetch(`http://127.0.0.1:9000/users/${conf.owner}/${p}.json?ns=demo-haru-default-rtdb&auth=${s.idToken}`)).status, 401, '스크립트는 개인 일정을 못 읽음');

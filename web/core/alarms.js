@@ -15,7 +15,7 @@ export function alarmsBetween(recs, from, to) {
     if ((r.t !== 'event' && r.t !== 'task') || !Array.isArray(al) || !al.length || !r.f.w || !alive(r)) continue;
     const hi = Math.max(...al), lo = Math.min(...al);
     const a = msDay(from + Math.min(0, lo) * 6e4) - 1, b = msDay(to + Math.max(0, hi) * 6e4) + 1;
-    const edited = Math.max(hlcMs(r.c.w), hlcMs(r.c.al));
+    let edited = Math.max(hlcMs(r.c.w), hlcMs(r.c.al)); if (edited > to) edited = 0; // 시계가 빠른 기기가 남긴 미래 시각은 믿지 않는다
     for (const o of instances(r, a, b)) {
       // instances 는 여러 날 일정의 중간 날짜도 포함하므로 시작일 기준으로만 계산한다
       if (o.done) continue;
