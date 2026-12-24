@@ -19,8 +19,6 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -38,12 +36,11 @@ class AlarmActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b); setShowWhenLocked(true); setTurnScreenOn(true)
+        // 상태 표시줄까지 숨기면 시스템이 '전체 화면 보기' 안내창으로 알람을 가리므로, 숨기지 않고 그 아래까지 그린다
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
         snooze = Haru.settings.optInt("snoozeMin", 5)
         if (AlarmService.list.isEmpty()) { finishAndRemoveTask(); return }
         shown = this; draw()
-        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.let { it.hide(WindowInsets.Type.systemBars()); it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE }
-        else @Suppress("DEPRECATION") { window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY }
         if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(0) {} // 뒤로가기로 실수로 꺼지지 않게
     }
     override fun onResume() { super.onResume(); main.post(tick) }
@@ -71,7 +68,7 @@ class AlarmActivity : Activity() {
         val acts = rowOf(snz); if (l.size == 1 && a.t == "task" && a.id != null) acts.addView(btn(text("✓  완료", 16f, true), 110) { AlarmService.act(this, "done") }.apply { background = pill() }, LinearLayout.LayoutParams(-2, dp(58)).apply { marginStart = dp(12) })
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(if (short) 28 else 64), dp(24), dp(if (short) 24 else 56)); setBackgroundResource(R.drawable.alarm_bg) }
         fun gap(w: Float) = root.addView(View(this), LinearLayout.LayoutParams(1, 0, w))
-        root.addView(date); root.addView(rowOf(ap, clock).apply { gravity = Gravity.BOTTOM }); gap(1f); root.addView(mid, LinearLayout.LayoutParams(-1, -2)); gap(1.4f)
+        root.addView(date); root.addView(rowOf(ap, clock).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL }); gap(1f); root.addView(mid, LinearLayout.LayoutParams(-1, -2)); gap(1.4f)
         val k = dp(if (short) 150 else 210); root.addView(Knob(this) { AlarmService.act(this, "dismiss") }, LinearLayout.LayoutParams(k, k)); root.addView(acts, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(if (short) 6 else 22) }); setContentView(root)
     }
     companion object { var shown: AlarmActivity? = null; private set }

@@ -16,7 +16,14 @@ export async function run({ dir, eng, calls, win, quit }) {
     ok('메인에 표시', await until(() => js(win().main, "document.body.innerText.includes('스모크 일정')"))); ok('위젯에 표시', await until(() => js(win().widget, "document.body.innerText.includes('스모크 할 일')")));
     await wait(700); await shot('main', win().main); await shot('widget', win().widget);
     win().main.hide(); await wait(500); desk('desktop-widget');
-    if (process.platform === 'win32') { key('(New-Object -ComObject Shell.Application).ToggleDesktop()'); await wait(1200); desk('desktop-after-win-d'); key('(New-Object -ComObject Shell.Application).ToggleDesktop()'); await wait(800); }
+    if (process.platform === 'win32') {
+      const { onTop } = await import('./win32.mjs'), { screen } = await import('electron'), toggle = () => key('(New-Object -ComObject Shell.Application).ToggleDesktop()');
+      const see = () => { const b = win().widget.getBounds(), p = screen.dipToScreenPoint({ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }); return onTop(win().widget, p.x, p.y); };
+      execFileSync('cmd', ['/c', 'start', 'notepad.exe']); await wait(2500); key("$s=Add-Type -PassThru -Name W -MemberDefinition '[DllImport(\"user32.dll\")]public static extern bool ShowWindow(IntPtr h,int n);[DllImport(\"user32.dll\")]public static extern bool SetForegroundWindow(IntPtr h);';Get-Process notepad|%{$s::ShowWindow($_.MainWindowHandle,3);$s::SetForegroundWindow($_.MainWindowHandle)}"); await wait(1200);
+      desk('win-1-covered'); ok('다른 창 뒤에 있음', !see()); toggle(); await wait(1500); desk('win-2-win-d'); ok('Win+D 에도 보임', see());
+      win().widget.focus(); await wait(900); desk('win-3-click'); ok('눌러도 사라지지 않음', see());
+      toggle(); await wait(2000); desk('win-4-restored'); ok('창을 되돌리면 다시 뒤로', !see()); key('Stop-Process -Name notepad -Force'); await wait(500);
+    }
     await js(win().widget, "document.querySelector('.check').click()"); ok('위젯에서 완료', await until(() => !!eng.store.recs.get('s2').f.done));
     calls.test('noti'); ok('알림 팝업', await until(() => win().alarm?.isVisible())); await wait(700); await shot('popup', win().alarm); desk('desktop-popup'); calls.alarmAct('dismiss');
     ok('예약 알람이 전체 화면으로 울림', await until(() => win().alarm?.isVisible(), 70000)); await wait(900);

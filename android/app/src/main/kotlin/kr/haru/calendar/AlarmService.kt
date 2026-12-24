@@ -1,5 +1,6 @@
 package kr.haru.calendar
 
+import android.app.KeyguardManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -50,7 +51,9 @@ class AlarmService : Service() {
     override fun onStartCommand(i: Intent?, flags: Int, startId: Int): Int {
         val add = Alarm.list(i?.getStringExtra("list")); list = (list + add).distinctBy { it.key }
         if (list.isEmpty()) { stopSelf(); return START_NOT_STICKY }
-        me = this; val n = Notif.ring(this, list); val s = Haru.settings
+        me = this; val overlay = Settings.canDrawOverlays(this)
+        val direct = overlay && getSystemService(PowerManager::class.java).isInteractive && !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        val n = Notif.ring(this, list, direct); val s = Haru.settings
         try { startForeground(1, n, if (Build.VERSION.SDK_INT >= 34 && AlarmScheduler.exact(this)) ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED else if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0) }
         catch (e: Exception) { Log.w("haru", "포그라운드 전환 실패", e); Notif.nm(this).notify(1, n) }
         tone.play(list.first().sound ?: s.str("sound"), s.optInt("volume", 100), true)
@@ -58,10 +61,13 @@ class AlarmService : Service() {
         main.removeCallbacks(timeout); main.postDelayed(timeout, s.optInt("ringMin", 3) * 60_000L)
         // '다른 앱 위에 표시' 권한이 있으면 화면을 쓰는 중에도 전체 화면으로 띄운다. 없으면 시스템이 상단 알림으로 보여 준다
         if (AlarmActivity.shown != null) AlarmActivity.shown!!.draw()
-        else if (Settings.canDrawOverlays(this)) try { startActivity(Intent(this, AlarmActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)) } catch (e: Exception) { Log.w("haru", "전체 화면 표시 실패", e) }
+        else if (overlay) try { startActivity(Intent(this, AlarmActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)) } catch (e: Exception) { Log.w("haru", "전체 화면 표시 실패", e) }
+        if (direct) main.postDelayed(fallback, 2000)
         return START_NOT_STICKY
     }
-    private fun finish() { main.removeCallbacks(timeout); tone.stop(); vibrator(this).cancel(); list = emptyList(); me = null; stopForeground(STOP_FOREGROUND_REMOVE); Notif.nm(this).cancel(1); stopSelf(); AlarmActivity.shown?.finishAndRemoveTask() }
+    /** 직접 띄운 화면이 뜨지 않았으면 시스템의 전체 화면 알림으로 다시 시도한다 */
+    private val fallback = Runnable { if (me === this && list.isNotEmpty() && AlarmActivity.shown == null) Notif.nm(this).notify(1, Notif.ring(this, list, false)) }
+    private fun finish() { main.removeCallbacks(timeout); main.removeCallbacks(fallback); tone.stop(); vibrator(this).cancel(); list = emptyList(); me = null; stopForeground(STOP_FOREGROUND_REMOVE); Notif.nm(this).cancel(1); stopSelf(); AlarmActivity.shown?.finishAndRemoveTask() }
     override fun onDestroy() { tone.stop(); vibrator(this).cancel(); main.removeCallbacks(timeout); if (me === this) { me = null; list = emptyList() }; super.onDestroy() }
     val sounding get() = tone.playing
     fun hush() { tone.stop(); vibrator(this).cancel() }

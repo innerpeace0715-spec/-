@@ -26,6 +26,7 @@ object Notif {
     private fun channel(c: Context, id: String, name: String, imp: Int, f: NotificationChannel.() -> Unit = {}) = id.also { nm(c).createNotificationChannel(NotificationChannel(id, name, imp).apply { setSound(null, null); f() }) }
     fun ringing(c: Context) = channel(c, "ring", "전체 화면 알림", NotificationManager.IMPORTANCE_HIGH) { lockscreenVisibility = Notification.VISIBILITY_PUBLIC; setBypassDnd(true) }
     fun quiet(c: Context) = channel(c, "live", "실시간 연결", NotificationManager.IMPORTANCE_MIN) { setShowBadge(false) }
+    private fun ringingQuiet(c: Context) = channel(c, "ring_quiet", "전체 화면 알림(화면을 직접 띄울 때)", NotificationManager.IMPORTANCE_LOW) { lockscreenVisibility = Notification.VISIBILITY_PUBLIC }
     private fun late(c: Context) = channel(c, "missed", "놓친 알림", NotificationManager.IMPORTANCE_DEFAULT)
 
     /** 채널의 소리는 만든 뒤 바꿀 수 없어서, 소리·진동 조합마다 채널을 새로 만들고 안 쓰는 것은 지운다 */
@@ -50,10 +51,11 @@ object Notif {
     }
     fun cancel(c: Context, a: Alarm) = nm(c).cancel(a.key, 10)
     fun missed(c: Context, l: List<Alarm>) { for (a in l) nm(c).notify(a.key, 11, Notification.Builder(c, late(c)).setSmallIcon(R.drawable.ic_stat).setColor(c.getColor(R.color.pri)).setContentTitle("놓친 알림 · ${a.title}").setContentText(describe(a)).setAutoCancel(true).setContentIntent(open(c, a)).build()) }
-    fun ring(c: Context, l: List<Alarm>): Notification {
+    /** quiet: 알람 화면을 직접 띄우므로 상단 팝업이 그 위를 가리지 않게 한다 */
+    fun ring(c: Context, l: List<Alarm>, quiet: Boolean): Notification {
         val a = l.first(); val full = PendingIntent.getActivity(c, 4, Intent(c, AlarmActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         fun pi(x: String, n: Int) = PendingIntent.getBroadcast(c, n, Intent(c, AlarmReceiver::class.java).setAction(x), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(c, ringing(c)).setSmallIcon(R.drawable.ic_stat).setColor(c.getColor(R.color.pri)).setContentTitle(a.title.ifEmpty { "(제목 없음)" } + if (l.size > 1) " 외 ${l.size - 1}건" else "").setContentText(describe(a)).setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true).setFullScreenIntent(full, true).setContentIntent(full)
+        return Notification.Builder(c, if (quiet) ringingQuiet(c) else ringing(c)).setSmallIcon(R.drawable.ic_stat).setColor(c.getColor(R.color.pri)).setContentTitle(a.title.ifEmpty { "(제목 없음)" } + if (l.size > 1) " 외 ${l.size - 1}건" else "").setContentText(describe(a)).setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true).setContentIntent(full).apply { if (!quiet) setFullScreenIntent(full, true) }
             .addAction(button("끄기", pi("stop", 5))).addAction(button("${Haru.settings.optInt("snoozeMin", 5)}분 뒤 다시", pi("snoozeRing", 6))).build()
     }
 }

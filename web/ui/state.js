@@ -9,7 +9,9 @@ const subs = new Set(); let queued = null, cache = new Map();
 export const onChange = cb => { subs.add(cb); };
 function notify(what) {
   if (queued) { queued.add(what); return; }
-  queued = new Set([what]); requestAnimationFrame(() => { const q = queued; queued = null; for (const cb of subs) cb(q); });
+  queued = new Set([what]); let id, t;
+  const run = () => { cancelAnimationFrame(id); clearTimeout(t); const q = queued; queued = null; for (const cb of subs) cb(q); };
+  id = requestAnimationFrame(run); t = setTimeout(run, 120); // 다른 창에 가려져 있으면 다음 프레임이 오지 않는다
 }
 const setRecs = l => { for (const r of l) S.recs.set(r.id, r); S.cm = calMap(S.recs.values()); cache = new Map(); };
 

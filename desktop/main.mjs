@@ -1,6 +1,6 @@
 import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, protocol, safeStorage, screen, shell } from 'electron';
 import fs from 'node:fs'; import path from 'node:path'; import crypto from 'node:crypto'; import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Files } from './files.mjs'; import { attach, sink } from './win32.mjs';
+import { Files } from './files.mjs'; import { attach, settle } from './win32.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WEB = fs.existsSync(path.join(here, 'web')) ? path.join(here, 'web') : path.join(here, '..', 'web');
@@ -53,7 +53,7 @@ function openWidget() {
   if (widget || quitting) return; const a = screen.getPrimaryDisplay().workArea, s = eng.settings;
   const w = widget = guard(new BrowserWindow({ width: 340, height: 560, x: a.x + a.width - 364, y: a.y + 24, ...onScreen(s.widgetBounds), minWidth: 260, minHeight: 220, frame: false, transparent: true, hasShadow: false, skipTaskbar: true, maximizable: false, minimizable: false, fullscreenable: false, show: false, title: '하루캘린더 위젯', icon, webPreferences: prefs }));
   w.once('ready-to-show', async () => { w.showInactive(); await modeWidget(true); }); remember(w, 'widgetBounds');
-  w.on('focus', () => pinned && sink(w)); w.on('show', () => pinned && sink(w));
+  const t = setInterval(() => pinned && settle(w), 500); w.on('closed', () => clearInterval(t));
   w.on('closed', () => { if (widget === w) widget = null; pinned = false; if (!quitting && eng.settings.widgetOn) setTimeout(() => eng.settings.widgetOn && openWidget(), 3000); }); // 탐색기가 재시작되면 함께 닫히므로 다시 띄운다
   w.loadURL(HOME + 'widget.html');
 }

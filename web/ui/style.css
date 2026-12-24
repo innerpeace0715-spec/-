@@ -38,7 +38,7 @@ main,.side{min-width:0;min-height:0}main{background:var(--card);border-radius:28
 [data-view=tasks] main{background:none;border-radius:0}
 
 .quick{display:flex;gap:10px;align-items:center;padding:12px 18px calc(14px + var(--sb));justify-content:flex-end}
-.qi{flex:0 1 420px;display:flex;align-items:center;background:var(--card);border-radius:27px;height:54px;padding:0 20px;gap:10px;transition:flex-basis .3s var(--ease),box-shadow .2s;box-shadow:0 1px 6px #0000000d}
+.qi{flex:0 1 420px;min-width:0;display:flex;align-items:center;background:var(--card);border-radius:27px;height:54px;padding:0 20px;gap:10px;transition:flex-basis .3s var(--ease),box-shadow .2s;box-shadow:0 1px 6px #0000000d}
 .qi:focus-within{flex-basis:640px;box-shadow:0 0 0 2px var(--pri)}.qi input{flex:1;min-width:0;height:100%}.qi input::placeholder,.field::placeholder,.sheet ::placeholder{color:var(--sub)}
 .qh{color:var(--pri);font-size:13px;font-weight:600;white-space:nowrap}
 .fab{width:54px;height:54px;border-radius:50%;background:var(--pri);color:var(--on);display:grid;place-items:center;flex:none;box-shadow:0 4px 14px color-mix(in srgb,var(--pri) 35%,transparent);transition:transform .25s var(--ease)}.fab:active{transform:scale(.9)}.fab .i{stroke-width:2.2}

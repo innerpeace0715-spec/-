@@ -23,7 +23,7 @@ import java.time.temporal.ChronoUnit
 @RunWith(AndroidJUnit4::class) @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class DeviceTest {
     private val inst = InstrumentationRegistry.getInstrumentation(); private val c = inst.targetContext; private val dev = UiDevice.getInstance(inst)
-    private fun shot(n: String) { dev.waitForIdle(); Thread.sleep(900); dev.takeScreenshot(File(c.getExternalFilesDir(null), "$n.png")) }
+    private fun shot(n: String) { dev.waitForIdle(2000); Thread.sleep(2500); dev.takeScreenshot(File(c.getExternalFilesDir(null), "$n.png")) }
     private fun op(id: String, t: String, f: String) = JSONObject().put("id", id).put("t", t).put("f", JSONObject(f))
     private fun at(m: Long) = LocalDateTime.now().truncatedTo(ChronoUnit.MINUTES).plusMinutes(m).toString()
     private fun day(n: Long) = java.time.LocalDate.now().plusDays(n).toString()
@@ -39,7 +39,7 @@ class DeviceTest {
     private fun launch() { c.startActivity(Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) }
 
     @Test fun a_mainScreen() { launch(); assertTrue("화면에 일정이 보임", dev.wait(Until.hasObject(By.textContains("수학학원")), 30_000)); shot("1-main") }
-    @Test fun b_editorAndPersist() { launch(); val add = dev.wait(Until.findObject(By.desc("새로 만들기").clazz("android.widget.Button")), 20_000); assertNotNull("추가 버튼", add); add.click(); assertTrue(dev.wait(Until.hasObject(By.text("저장")), 8_000)); shot("2-editor"); dev.pressBack(); dev.wait(Until.gone(By.text("저장")), 4_000); assertEquals("뒤로가기는 창만 닫는다", c.packageName, dev.currentPackageName) }
+    @Test fun b_editorAndPersist() { launch(); var add: androidx.test.uiautomator.UiObject2? = null; until(20_000) { add = dev.findObject(By.text("새로 만들기")) ?: dev.findObject(By.desc("새로 만들기")); add != null }; assertNotNull("추가 버튼", add); add!!.click(); assertTrue(dev.wait(Until.hasObject(By.text("저장")), 8_000)); shot("2-editor"); dev.pressBack(); dev.wait(Until.gone(By.text("저장")), 4_000); assertEquals("뒤로가기는 창만 닫는다", c.packageName, dev.currentPackageName) }
 
     @Test fun c_fullScreenAlarmOverHome() {
         dev.pressHome(); Haru.store.commit(listOf(op("al", "event", """{"title":"전체 화면 확인","cal":"cal-2","as":"full","snd":"marimba","w":{"s":"${at(1)}","e":"${at(2)}","a":false,"r":null},"al":[0]}""")))
