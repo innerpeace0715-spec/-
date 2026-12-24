@@ -109,6 +109,8 @@ test('빠른 추가 문장 해석', () => {
   assert.deepEqual(q('영어 단어 100개', parseDay('2026-12-30')), ['영어 단어 100개', '2026-12-30', null, null]);
   assert.deepEqual(q('11시~1시 스터디'), ['스터디', '2026-12-23', 660, 780]);
   assert.deepEqual(q('31일 결산'), ['결산', '2026-12-31', null, null]);
+  assert.deepEqual(q('중간고사 3일 전 계획 세우기'), ['중간고사 3일 전 계획 세우기', '2026-12-23', null, null]);
+  assert.deepEqual(q('밤 11시-1시 통화'), ['통화', '2026-12-23', 1380, 1500]);
   assert.deepEqual(q('3일간의 여행 준비'), ['3일간의 여행 준비', '2026-12-23', null, null]);
 });
 test('반복 일정 편집 범위', () => {
@@ -124,6 +126,12 @@ test('반복 일정 편집 범위', () => {
   const R = { ...rec, f: { title: 'A', w: { ...W, s: '2026-12-01T09:00', e: '2026-12-01T10:00', r: { f: 'W', i: 1, d: [2], u: '2026-12-22' } } } }, mv = { r: R.f.w.r, sd: D('2026-12-23'), ed: D('2026-12-23') };
   const go = (occ, scope, x) => { const m = new Map([['e', structuredClone(R)]]); for (const { id, t, f } of ed.update(R, occ, form(x), scope)) { const r = m.get(id) || { id, t, f: {}, c: {} }; Object.assign(r.f, f); m.set(id, r); } return days(m); };
   assert.equal(go('2026-12-22', 'all', mv), '02B 09B 16B 23B'); assert.equal(go('2026-12-22', 'after', mv), '01A 08A 15A 23B');
+  // 편집을 연 사이 다른 기기가 고친 항목은 덮어쓰지 않는다
+  const one = { id: 'e', t: 'event', f: { title: '치과', loc: '', notes: '', cal: 'cal-1', al: [10], w: { s: '2026-12-24T16:00', e: '2026-12-24T17:00', a: false, r: null } }, c: {} }, x0 = form({ title: '치과', loc: '', notes: '', as: null, snd: null, r: null, sd: D('2026-12-24'), ed: D('2026-12-24'), sm: 960, em: 1020 });
+  const now = structuredClone(one); now.f.title = '교정 치과'; now.f.w.s = '2026-12-24T15:00';
+  assert.deepEqual(ed.update(now, '2026-12-24', { ...x0, loc: '2층' }, 'all', x0)[0].f, { title: '교정 치과', loc: '2층', al: [10], as: null, snd: null, cal: 'cal-1', notes: '' });
+  assert.deepEqual(ed.fitRule({ f: 'W', i: 1, d: [4] }, D('2026-12-28'), D('2026-12-24')).d, [1]); assert.equal(ed.fitRule({ f: 'D', i: 1, u: '2027-01-02' }, D('2027-01-20'), D('2026-12-24')).u, '2027-01-29');
+  assert.equal(ed.moveRule({ f: 'M', i: 1, n: 2 }, 7, D('2026-12-15')).n, 3);
   assert.equal(days(apply(ed.remove(rec, '2026-12-15', 'one'))), '01A 03A 08A 17A 22A 24A');
   assert.equal(days(apply(ed.remove(rec, '2026-12-15', 'after'))), '01A 03A 08A');
   assert.equal(days(apply(ed.remove(rec, '2026-12-01', 'after'))), '');
@@ -134,7 +142,7 @@ test('할 일 분류와 배치', () => {
   const T = parseDay('2026-12-23'), k = (id, w, f = {}) => ({ id, t: 'task', f: { title: id, w, ...f }, c: { title: id } });
   const recs = [k('a', { s: '2026-12-20', r: null }), k('b', { s: '2026-12-23T10:00', r: null }), k('c', null), k('d', { s: '2026-12-01', r: { f: 'D', i: 1 } }, { 'dn/2026-12-23': true }), k('e', { s: '2026-12-22', r: null }, { done: '2026' })];
   const g = tasks(recs, calMap(recs), T);
-  assert.deepEqual(Object.fromEntries(Object.entries(g).map(([a, l]) => [a, l.map(x => x.id).join()])), { late: 'a', today: 'b', tomorrow: 'd', week: '', later: '', none: 'c', done: 'e' });
+  assert.deepEqual(Object.fromEntries(Object.entries(g).map(([a, l]) => [a, l.map(x => x.id).join()])), { late: 'a', today: 'b', tomorrow: 'd', week: '', later: '', none: 'c', done: 'd,e' });
   assert.deepEqual(lanes([{ s: 0, e: 3 }, { s: 1, e: 1 }, { s: 4, e: 9 }], 0).map(x => [x.a, x.b, x.l]), [[0, 3, 0], [1, 1, 1], [4, 6, 0]]);
   assert.deepEqual(columns([{ t0: 0, t1: 60 }, { t0: 30, t1: 90 }, { t0: 60, t1: 120 }, { t0: 200, t1: 260 }]).map(x => [x.col, x.cols]), [[0, 2], [1, 2], [0, 2], [0, 1]]);
 });

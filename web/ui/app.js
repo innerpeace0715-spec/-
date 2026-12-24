@@ -4,7 +4,7 @@ import { Pager } from './pager.js';
 import { month, mini, monthKey, firstOf, weekHead } from './month.js';
 import { week, weekStart, HOUR } from './week.js';
 import { dayPanel, searchResults, taskView } from './lists.js';
-import { openEditor, blank } from './editor.js';
+import { openEditor, blank, reveal } from './editor.js';
 import { openSettings, settingsChanged, accountChanged, editCal, openPerms, permsChanged, syncText } from './settings.js';
 import { parseQuick } from '../core/quick.js';
 import { create } from '../core/edit.js';
@@ -78,14 +78,14 @@ function hint() {
   const p = plan(), task = view === 'tasks', d = ymd(sel);
   quick.placeholder = task ? '할 일 추가' : `${d.m}월 ${d.d}일에 추가`;
   const dated = p && (p.min != null || !task || p.day !== T() || p.title !== quick.value.trim());
-  quickHint.textContent = p ? (task ? (dated ? dayText(p.day) + (p.min != null ? ' ' + timeText(p.min) : '') : '날짜 없음') : `${dayText(p.day)} ${p.min == null ? '하루 종일' : timeText(p.min) + (p.end ? ' – ' + timeText(p.end) : '')}`) : '';
+  quickHint.textContent = p ? (task ? (dated ? dayText(p.day) + (p.min != null ? ' ' + timeText(p.min) : '') : '날짜 없음') : `${dayText(p.day)} ${p.min == null ? '하루 종일' : timeText(p.min) + (p.end ? ' – ' + timeText(p.end % 1440) : '')}`) : '';
   quickHint.dataset.dated = dated ? 1 : '';
 }
 async function quickAdd() {
   const p = plan(); if (!p) return; const task = view === 'tasks', dated = !task || quickHint.dataset.dated === '1';
   const f = blank(task ? 'task' : 'event', p.day, p.min, { title: p.title, all: p.min == null, dated });
-  if (p.end) f.em = p.end;
-  await commit(create(f)); quick.value = ''; hint(); toast(dated ? `${dayText(p.day)}에 추가했습니다` : '추가했습니다');
+  if (p.end) { f.ed = p.day + (p.end >= 1440 ? 1 : 0); f.em = p.end % 1440; }
+  await commit(create(f)); quick.value = ''; hint(); if (!reveal(f.cal)) toast(dated ? `${dayText(p.day)}에 추가했습니다` : '추가했습니다');
   if (!task) select(p.day);
 }
 

@@ -23,6 +23,7 @@ export function tasks(recs, cm, today) {
     if (!w) { (r.f.done ? g.done : g.none).push({ rec: r, id: r.id, occ: null, s: null, sm: 0, all: true, done: !!r.f.done }); continue; }
     let o;
     if (w.r) {
+      const now = instances(r, today, today).find(i => i.done); if (now) g.done.push(now); // 오늘 끝낸 회차는 '완료'에서 되돌릴 수 있게 한다
       for (const span of [40, 800, 4000]) { o = instances(r, today, today + span).find(i => !i.done); if (o) break; }
       if (!o) continue;
     } else o = instances(r, -1e6, 1e6)[0];
@@ -30,8 +31,8 @@ export function tasks(recs, cm, today) {
     const k = o.s - today;
     (o.done ? g.done : k < 0 ? g.late : k === 0 ? g.today : k === 1 ? g.tomorrow : k < 7 ? g.week : g.later).push(o);
   }
-  const star = (a, b) => !!b.rec.f.star - !!a.rec.f.star;
-  for (const k in g) g[k].sort((a, b) => (k === 'done' ? (a.rec.f.done < b.rec.f.done ? 1 : -1) : k === 'none' ? star(a, b) || (a.rec.c.title < b.rec.c.title ? 1 : -1) : a.s - b.s || star(a, b) || (a.all - b.all) || a.sm - b.sm));
+  const at = o => (o.rec.f.w?.r ? '9' : String(o.rec.f.done || '')), star = (a, b) => !!b.rec.f.star - !!a.rec.f.star;
+  for (const k in g) g[k].sort((a, b) => (k === 'done' ? (at(a) < at(b) ? 1 : -1) : k === 'none' ? star(a, b) || (a.rec.c.title < b.rec.c.title ? 1 : -1) : a.s - b.s || star(a, b) || (a.all - b.all) || a.sm - b.sm));
   return g;
 }
 

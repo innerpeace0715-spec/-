@@ -11,7 +11,14 @@ export class Pager {
     this.track.replaceChildren(...[-1, 0, 1].map(d => this.page(d)));
     this.move(0);
   }
-  page(d) { const p = document.createElement('div'); p.className = 'pg'; p.inert = d !== 0; p.append(this.o.make(d ? this.o.step(this.key, d) : this.key)); return p; }
+  page(d, later) {
+    const p = document.createElement('div'); p.className = 'pg'; p.inert = d !== 0; const key = d ? this.o.step(this.key, d) : this.key;
+    const make = () => { if (!p.make) return; p.make = null; p.append(this.o.make(key)); p.after?.(); };
+    p.make = make; if (!later) make(); else (window.requestIdleCallback || setTimeout)(make, { timeout: 400 });
+    return p;
+  }
+  /** 미뤄 둔 이웃 장을 지금 그린다 */
+  ready() { for (const p of this.track.children) p.make?.(); }
   get cur() { return this.track.children[1]; }
   move(px, anim) {
     this.track.style.transition = anim ? `transform ${anim}ms cubic-bezier(.22,.25,0,1)` : 'none';
@@ -19,7 +26,7 @@ export class Pager {
   }
   finish() { if (this.pending) { clearTimeout(this.timer); const p = this.pending; this.pending = null; p(); } }
   go(dir, ms = 320) {
-    this.finish(); if (!this.el.clientWidth) return;
+    this.finish(); this.ready(); if (!this.el.clientWidth) return;
     const w = this.el.clientWidth;
     this.key = this.o.step(this.key, dir);
     const top = this.cur.querySelector('.scroll')?.scrollTop, next = this.track.children[1 + dir];
@@ -28,10 +35,10 @@ export class Pager {
     void this.track.offsetWidth; this.move(-dir * w, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : ms);
     this.pending = () => {
       // 지나간 장은 버리고 새 이웃만 그린다. 옮긴 뒤 위치를 되돌리므로 화면은 그대로다
-      const fresh = this.page(dir);
+      const fresh = this.page(dir, true);
       if (dir > 0) { this.track.firstChild.remove(); this.track.append(fresh); } else { this.track.lastChild.remove(); this.track.prepend(fresh); }
       this.move(0);
-      if (top != null) { const s = fresh.querySelector('.scroll'); if (s) s.scrollTop = this.cur.querySelector('.scroll').scrollTop; }
+      if (top != null) fresh.after = () => { const s = fresh.querySelector('.scroll'); if (s) s.scrollTop = this.cur.querySelector('.scroll')?.scrollTop ?? top; };
     };
     this.timer = setTimeout(() => this.finish(), ms);
     this.o.change(this.key);
@@ -44,7 +51,7 @@ export class Pager {
       if (!s.on) {
         if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { s = null; return; }
         if (Math.abs(dx) < 10) return;
-        this.finish(); s.on = true; s.x = e.clientX; el.setPointerCapture(e.pointerId);
+        this.finish(); this.ready(); s.on = true; s.x = e.clientX; el.setPointerCapture(e.pointerId);
       }
       s.dx = e.clientX - s.x; this.move(s.dx);
     });

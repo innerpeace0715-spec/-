@@ -59,7 +59,7 @@ export function back() { const t = topLayer(); if (!t) return false; t.close(); 
 export function ask(title, buttons, text) {
   return new Promise(res => {
     let v = null;
-    const l = layer('dialog', [h('h3', null, title), text && h('p', null, text), h('div.btns', { class: buttons.length > 2 ? 'col' : '' },
+    const l = layer('dialog', [h('h3', null, title), text && h('p', null, text), h('div.btns', { class: buttons.length > 2 ? 'stack' : '' },
       buttons.map(([label, val, cls]) => h('button.tb', { type: 'button', class: cls || '', onclick: () => { v = val; l.close(true); } }, label)))], { label: title, onclose: () => res(v) });
   });
 }

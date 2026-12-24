@@ -1,8 +1,8 @@
 import { h, fill, icon, layer, ask, choose, toast, toggleSwitch, seg, ibtn } from './dom.js';
 import { S, calList, color, commit, commitUndo, dayText, timeText, alarmText, ruleText, WD, T } from './state.js';
 import { mini } from './month.js';
-import { create, update, remove } from '../core/edit.js';
-import { untilForCount } from '../core/recur.js';
+import { create, update, remove, fitRule, moveRule } from '../core/edit.js';
+import { expand, untilForCount } from '../core/recur.js';
 import { dim, fmtDay, fmtMin, parseDay, parseMin, wday, ymd, nowMin } from '../core/time.js';
 import { backend } from './backend.js';
 import { SOUNDS, soundName } from './sound.js';
@@ -14,16 +14,19 @@ const defAl = all => { const v = all ? S.settings.defAllDay : S.settings.defAlar
 export function blank(t, day = T(), min = null, more = {}) {
   let sm = min; const all = min == null && t === 'task';
   if (sm == null) sm = day === T() ? Math.min(1380, (Math.floor(nowMin() / 60) + 1) * 60) : 540;
-  const isAll = more.all ?? all;
-  return { t, title: '', all: isAll, sd: day, sm, ed: day, em: Math.min(1439, sm + 60), r: null, dated: true, al: defAl(isAll), as: null, snd: null, cal: S.cm.has(lastCal) ? lastCal : calList()[0]?.id, loc: '', notes: '', star: false, ...more };
+  const isAll = more.all ?? all, end = sm + 60, ok = id => { const c = S.cm.get(id); return c && !c.f.hide; };
+  return { t, title: '', all: isAll, sd: day, sm, ed: day + (end > 1440 ? 1 : 0), em: end > 1440 ? end - 1440 : Math.min(1439, end), r: null, dated: true, al: defAl(isAll), as: null, snd: null, cal: ok(lastCal) ? lastCal : (calList().find(c => !c.f.hide) || calList()[0])?.id, loc: '', notes: '', star: false, ...more };
 }
 function fromRec(rec, o) {
   const f = rec.f, base = blank(rec.t, o.s ?? T());
   return { ...base, title: f.title || '', all: o.all, sd: o.s ?? T(), sm: o.all ? base.sm : o.sm, ed: o.e ?? o.s ?? T(), em: o.all ? base.em : o.em, r: f.w?.r || null, dated: !!f.w, al: [...(f.al || [])], as: f.as, snd: f.snd, cal: f.cal, loc: f.loc || '', notes: f.notes || '', star: !!f.star, url: f.url };
 }
 
+/** 숨겨 둔 캘린더에 저장하면 만든 일정이 보이지 않으므로 다시 표시한다 */
+export function reveal(id) { const c = S.cm.get(id); if (!c?.f.hide) return false; commit([{ id, t: 'cal', f: { hide: false } }]); toast(`숨겨 둔 ‘${c.f.name}’ 캘린더를 다시 표시했습니다`); return true; }
+
 export function openEditor({ rec, o, form }) {
-  const x = rec ? fromRec(rec, o) : form, before = JSON.stringify(x); let pane = null, saved = false;
+  const x = rec ? fromRec(rec, o) : form, before = JSON.stringify(x), x0 = JSON.parse(before); let pane = null, saved = false;
   const title = h('input.title', { type: 'text', value: x.title, placeholder: '제목', 'aria-label': '제목', maxLength: 300, enterKeyHint: 'done', oninput: () => { x.title = title.value; }, onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); save(); } } });
   const loc = h('input', { type: 'text', value: x.loc, placeholder: x.t === 'task' ? '과목·장소' : '장소', 'aria-label': '장소', maxLength: 300, oninput: () => { x.loc = loc.value; } });
   const notes = h('textarea', { value: x.notes, placeholder: '메모', 'aria-label': '메모', rows: 1, maxLength: 20000, oninput: () => { x.notes = notes.value; grow(); } });
@@ -31,20 +34,23 @@ export function openEditor({ rec, o, form }) {
   const body = h('div.ed-body'), open = p => { pane = pane === p ? null : p; draw(); };
   const calDot = h('button.cal', { type: 'button', 'aria-label': '캘린더 선택', onclick: () => open('cal') });
 
-  const setStart = (d, m) => { const len = (x.ed - x.sd) * 1440 + x.em - x.sm; x.sd = d; x.sm = m; const e = d * 1440 + m + Math.max(0, len); x.ed = Math.floor(e / 1440); x.em = e % 1440; };
-  const setEnd = (d, m) => { x.ed = d; x.em = m; if (x.ed < x.sd) x.ed = x.sd; if (!x.all && x.ed === x.sd && x.em < x.sm) { if (d < x.sd || m < x.sm) x.em = Math.min(1439, x.sm + 5); } };
+  let over = false; // 종료 시각이 시작보다 일러 자동으로 다음 날로 넘긴 상태
+  const eqR = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const setStart = (d, m) => { if (d !== x.sd && x.r) x.r = rec && eqR(x.r, moveRule(x0.r, x.sd - x0.sd, x.sd)) ? moveRule(x0.r, d - x0.sd, d) : fitRule(x.r, d, x.sd); const len = (x.ed - x.sd) * 1440 + x.em - x.sm; x.sd = d; x.sm = m; const e = d * 1440 + m + Math.max(0, len); x.ed = Math.floor(e / 1440); x.em = e % 1440; };
+  const setEnd = (d, m, pick) => { if (over && !pick) d = x.sd; x.ed = Math.max(d, x.sd); x.em = m; over = !x.all && x.ed === x.sd && m < x.sm; if (over) x.ed++; };
   const setAll = v => { x.all = v; x.al = x.al.length ? defAl(v) : []; };
 
   const when = (which, label) => {
     const s = which === 's', d = s ? x.sd : x.ed, m = s ? x.sm : x.em, put = s ? setStart : setEnd;
     return [h('div.rw', null, h('span.lb', null, label), h('div.when', null,
       h('button.pill', { type: 'button', class: pane === which + 'd' ? 'on' : '', onclick: () => open(which + 'd') }, dayText(d)),
-      !x.all && (fine.matches ? h('input.pill', { type: 'time', value: fmtMin(m), 'aria-label': label + ' 시각', onchange: e => { if (e.target.value) { put(d, parseMin(e.target.value)); draw(); } } })
+      !x.all && (fine.matches ? h('input.pill', { type: 'time', value: fmtMin(m), 'aria-label': label + ' 시각', onchange: e => { if (e.target.value) { put(s ? x.sd : x.ed, parseMin(e.target.value)); refresh(); } } })
         : h('button.pill', { type: 'button', class: pane === which + 't' ? 'on' : '', onclick: () => open(which + 't') }, timeText(m))))),
-      pane === which + 'd' && h('div.pane', null, mini(d, v => { put(v, m); pane = null; draw(); })),
-      pane === which + 't' && h('div.pane', null, wheels(m, v => { put(d, v); refresh(which); }))];
+      pane === which + 'd' && h('div.pane', null, mini(d, v => { put(v, s ? x.sm : x.em, true); pane = null; draw(); })),
+      pane === which + 't' && h('div.pane', null, wheels(m, v => { put(s ? x.sd : x.ed, v); refresh(); }))];
   };
-  const refresh = which => { const p = body.querySelectorAll('.when'); p.forEach((el, i) => { const e = i === 1, bs = el.querySelectorAll('.pill'); bs[0].textContent = dayText(e ? x.ed : x.sd); if (bs[1]?.tagName === 'BUTTON') bs[1].textContent = timeText(e ? x.em : x.sm); }); };
+  /** 입력 중인 칸을 새로 만들면 키보드 입력이 끊기므로 값만 바꾼다 */
+  const refresh = () => { const p = body.querySelectorAll('.when'); p.forEach((el, i) => { const e = i === 1, bs = el.querySelectorAll('.pill'); bs[0].textContent = dayText(e ? x.ed : x.sd); const m = e ? x.em : x.sm; if (bs[1]?.tagName === 'BUTTON') bs[1].textContent = timeText(m); else if (bs[1] && bs[1] !== document.activeElement) bs[1].value = fmtMin(m); }); };
   const line = (ic, label, val, p, extra) => [h('button.rw.link', { type: 'button', class: pane === p ? 'on' : '', 'aria-expanded': String(pane === p), onclick: () => open(p) }, icon(ic), h('span.lb', null, label), h('span.val', null, val)), pane === p && h('div.pane', null, extra())];
 
   function draw() {
@@ -95,18 +101,20 @@ export function openEditor({ rec, o, form }) {
   async function save() {
     if (busy) return; title.blur();
     if (!x.title.trim()) { toast('제목을 입력해 주세요'); title.focus(); return; }
-    let ops;
-    if (!rec) { ops = create(x); lastCal = x.cal; }
+    if (x.r && (x.t === 'event' || x.dated) && !expand(x.sd, x.r, x.sd, x.sd + 5000).length) { toast('이 조건으로는 반복되는 날이 없습니다. 요일이나 종료 날짜를 확인해 주세요'); return; }
+    let ops, gone = false;
+    if (!rec || !S.recs.get(rec.id)) { ops = create(x); lastCal = x.cal; }
     else {
       if (JSON.stringify(x) === before) { l.close(true); return; }
       const cur = S.recs.get(rec.id); let scope = 'all'; busy = true;
       if (cur.f.w?.r) { scope = await ask('반복 일정을 수정합니다', [['이 일정만', 'one'], ['이 일정과 이후', 'after'], ['모든 일정', 'all'], ['취소', null]]); busy = false; if (!scope) return; }
-      busy = false; ops = update(cur, o.occ, x, scope);
+      busy = false; ops = update(cur, o.occ, x, scope, x0);
+      if (cur.f.del) { gone = true; ops.find(p => p.id === rec.id).f.del = null; }
     }
-    saved = true; await commit(ops); l.close(true);
+    saved = true; await commit(ops); l.close(true); if (gone) toast('다른 기기에서 삭제한 일정이라 다시 살려서 저장했습니다'); reveal(x.cal);
   }
   async function del() {
-    const cur = S.recs.get(rec.id); let scope = 'all';
+    const cur = S.recs.get(rec.id); let scope = 'all'; if (!cur || cur.f.del) { saved = true; l.close(true); return; }
     if (cur.f.w?.r) { scope = await ask('반복 일정을 삭제합니다', [['이 일정만', 'one'], ['이 일정과 이후', 'after'], ['모든 일정', 'all'], ['취소', null]]); if (!scope) return; }
     saved = true; l.close(true); commitUndo(remove(cur, o.occ, scope), '삭제했습니다');
   }

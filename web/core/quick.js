@@ -18,7 +18,7 @@ export function parseQuick(text, base, today) {
       if (m[1]) day = today - ((wday(today) + 6) % 7) + { 이번: 0, 다음: 7, 다다음: 14 }[m[1]] + ((w + 6) % 7);
       else day = today + ((w - wday(today) + 7) % 7);
     })
-    || cut(/(?<!\d월)\s(\d{1,2})일(?:에)?(?=\s)/, m => { const b = ymd(base); return valid(b.y, b.m, +m[1]) ? void (day = dayNum(b.y, b.m, +m[1])) : false; });
+    || cut(/(?<!\d월)\s(\d{1,2})일(?:에)?(?=\s)(?!\s(?:이내|전|후|뒤|간|동안|연속|만에|째|차))/, m => { const b = ymd(base); return valid(b.y, b.m, +m[1]) ? void (day = dayNum(b.y, b.m, +m[1])) : false; });
 
   const AP = '(오전|오후|아침|낮|저녁|밤|새벽)?\\s?', H = '(?:(\\d{1,2}):(\\d{2})|(\\d{1,2})시(?:\\s?(\\d{1,2})분|\\s?(반))?)';
   const clock = (ap, h, mi, prev) => {
@@ -36,7 +36,8 @@ export function parseQuick(text, base, today) {
     if (!m[1] && !colon && a >= 60 && a < 420) a += 720;
     if (a >= 1440) { a -= 1440; day++; }
     min = a;
-    if (m[8] != null || m[10] != null) { const b = clock(m[7], m[8] ?? m[10], m[8] != null ? m[9] : m[12] ? 30 : m[11], a); if (b != null && b > a && b < 1440) end = b; }
+    if (m[8] != null || m[10] != null) { const b = clock(m[7], m[8] ?? m[10], m[8] != null ? m[9] : m[12] ? 30 : m[11], a); if (b != null && b > a && b < 1440) end = b;
+      else { const n = clock(m[7], m[8] ?? m[10], m[8] != null ? m[9] : m[12] ? 30 : m[11]); if (n != null && n < a && n + 1440 - a <= 720) end = n + 1440; } } // 밤 11시-1시: 다음 날에 끝난다
   });
   const title = s.replace(/\s+/g, ' ').trim();
   return { title: title || text.trim(), day, min, end };

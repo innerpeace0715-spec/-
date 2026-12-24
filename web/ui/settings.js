@@ -1,5 +1,5 @@
 import { h, fill, icon, layer, ask, choose, toast, toggleSwitch, seg, ibtn } from './dom.js';
-import { S, set, calList, commit, alarmText } from './state.js';
+import { S, set, calList, commit, commitUndo, alarmText } from './state.js';
 import { backend } from './backend.js';
 import { SOUNDS, soundName } from './sound.js';
 import { soundList } from './editor.js';
@@ -52,7 +52,8 @@ export function openSettings() {
       h('p.ver', null, '하루캘린더 ' + (p.version || '1.0.0')));
     body.scrollTop = y;
   };
-  redraw = draw; draw();
+  // 슬라이더를 끄는 중에 다시 그리면 손에서 놓친다
+  redraw = () => { const a = document.activeElement; if (a?.type === 'range' && body.contains(a)) return; draw(); }; draw();
   page('설정', body, { onclose: () => { redraw = null; backend.call('stopPreview'); } });
 }
 
@@ -124,7 +125,7 @@ export function editCal(rec) {
     rec && calList().length > 1 && h('button.tb.danger', { type: 'button', onclick: async () => {
       const mine = [...S.recs.values()].filter(r => r.f.cal === rec.id && !r.f.del);
       if (!await ask(`‘${rec.f.name}’ 캘린더를 삭제할까요?`, [['취소', null], ['삭제', 1, 'danger']], mine.length ? `이 캘린더의 일정 ${mine.length}건도 함께 삭제됩니다.` : '')) return;
-      commit([rec, ...mine].map(r => ({ id: r.id, t: r.t, f: { del: true } }))); l.close(true);
+      l.close(true); commitUndo([rec, ...mine].map(r => ({ id: r.id, t: r.t, f: { del: true } })), `‘${rec.f.name}’ 캘린더를 삭제했습니다`);
     } }, '삭제'), h('button.tb', { type: 'button', onclick: () => l.close(true) }, '취소'),
     h('button.tb.pri', { type: 'button', onclick: () => { if (!name.value.trim()) { toast('이름을 입력해 주세요'); return; } commit([{ id: rec?.id || newId(), t: 'cal', f: { name: name.value.trim(), color: c, ...(rec ? {} : { ord: Date.now() }) } }]); l.close(true); } }, '저장'))], { label: '캘린더 편집' });
   if (!rec) name.focus();

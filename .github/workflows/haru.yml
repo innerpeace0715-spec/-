@@ -15,7 +15,8 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
       - run: npm test
-      - run: npm i --no-save firebase-tools@14 && PATH=$PWD/node_modules/.bin:$PATH npm run test:sync
+      - run: npm i --no-save firebase-tools@14 playwright@1 && PATH=$PWD/node_modules/.bin:$PATH npm run test:sync
+      - run: npx playwright install --with-deps chromium && node tests/ui.act.mjs
   windows:
     runs-on: windows-latest
     timeout-minutes: 25
