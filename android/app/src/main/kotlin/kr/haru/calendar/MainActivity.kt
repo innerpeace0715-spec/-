@@ -56,7 +56,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(b); WindowCompat.setDecorFitsSystemWindows(window, false); take(intent)
         val loader = WebViewAssetLoader.Builder().addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this)).build()
         web = WebView(this).apply {
-            setBackgroundColor(Color.TRANSPARENT); settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.textZoom = 100; settings.allowFileAccess = false; settings.allowContentAccess = false; settings.mediaPlaybackRequiresUserGesture = false; overScrollMode = WebView.OVER_SCROLL_NEVER; isVerticalScrollBarEnabled = false
+            settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.textZoom = 100; settings.allowFileAccess = false; settings.allowContentAccess = false; settings.mediaPlaybackRequiresUserGesture = false; overScrollMode = WebView.OVER_SCROLL_NEVER; isVerticalScrollBarEnabled = false
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest) = loader.shouldInterceptRequest(r.url)
                 override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = true // 앱 밖 주소로는 이동하지 않는다
@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
     private fun js(s: String) = runOnUiThread { web.evaluateJavascript(s, null) }
     private fun look() {
         val t = Haru.settings.str("theme"); val dark = t == "dark" || t != "light" && (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        root.setBackgroundColor(if (dark) Color.BLACK else 0xFFF2F3F7.toInt()); WindowCompat.getInsetsController(window, root).apply { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
+        val bg = if (dark) Color.BLACK else 0xFFF2F3F7.toInt(); root.setBackgroundColor(bg); web.setBackgroundColor(bg); WindowCompat.getInsetsController(window, root).apply { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
         if (Build.VERSION.SDK_INT < 35) @Suppress("DEPRECATION") { window.statusBarColor = Color.TRANSPARENT; window.navigationBarColor = Color.TRANSPARENT }
     }
     private fun go(i: Intent) { try { startActivity(i) } catch (_: ActivityNotFoundException) { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) } }

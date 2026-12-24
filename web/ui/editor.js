@@ -7,7 +7,8 @@ import { dim, fmtDay, fmtMin, parseDay, parseMin, wday, ymd, nowMin } from '../c
 import { backend } from './backend.js';
 import { SOUNDS, soundName } from './sound.js';
 
-const fine = matchMedia('(pointer: fine)');
+// 안드로이드는 마우스·키보드 커버를 붙여도 휠로 고른다 (시스템 입력칸은 앱 언어를 따르지 않는다)
+const fine = { get matches() { return backend.os !== 'android' && matchMedia('(pointer: fine)').matches; } };
 let lastCal = 'cal-1';
 const defAl = all => { const v = all ? S.settings.defAllDay : S.settings.defAlarm; return v == null ? [] : [v]; };
 

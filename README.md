@@ -14,6 +14,6 @@ PC·노트북(Windows)·갤럭시탭이 실시간으로 동기화되는 캘린�
 | `desktop/` | Windows 앱 (Electron) |
 | `android/` | 갤럭시탭 앱 (Kotlin). `core`는 저장·동기화·알림 계산, `app`은 알람·위젯·화면 |
 | `firebase/` | 서버 보안 규칙 |
-| `tests/` | `npm test`(로직), `npm run test:sync`(Firebase 에뮬레이터 동기화) |
+| `tests/` | `npm test`(로직), `npm run test:sync`(Firebase 에뮬레이터 동기화), `node tests/ui.act.mjs`(화면 조작) |
 
 글꼴 Pretendard는 SIL OFL 1.1(`web/fonts/LICENSE.txt`), 알림음은 `tools/sounds.py`로 직접 합성했다.

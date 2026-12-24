@@ -50,11 +50,14 @@ class DeviceTest {
     private fun js(s: String): String { val w = web() ?: return ""; val l = CountDownLatch(1); var r = ""; inst.runOnMainSync { w.evaluateJavascript(s) { r = it; l.countDown() } }; l.await(5, TimeUnit.SECONDS); return r }
     /** 화면 속 요소를 실제 손가락 위치로 누른다 */
     private fun tap(q: String) { val r = JSONArray(js("(()=>{const r=document.querySelector('$q').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2,devicePixelRatio]})()")); val p = IntArray(2); val w = web()!!; inst.runOnMainSync { w.getLocationOnScreen(p) }; dev.click((r.getDouble(0) * r.getDouble(2)).toInt() + p[0], (r.getDouble(1) * r.getDouble(2)).toInt() + p[1]) }
+    /** 자바스크립트가 아니라 실제 화면 픽셀로, 내용이 그려졌는지 본다 */
+    private fun painted(): Boolean { val b = inst.uiAutomation.takeScreenshot()?.copy(android.graphics.Bitmap.Config.ARGB_8888, false) ?: return false; val s = HashSet<Int>(); for (x in 0 until b.width step 7) for (y in b.height / 20 until b.height * 4 / 5 step 7) s.add(b.getPixel(x, y)); return s.size > 20 }
     private val open = "!!document.querySelector('.layer')"
 
-    @Test fun a_mainScreen() { val t = System.currentTimeMillis(); launch(); assertTrue("화면에 일정이 보임", until(40_000) { js("document.documentElement.classList.contains('ready')&&document.body.innerText.includes('수학학원')") == "true" }); println("첫 화면 ${System.currentTimeMillis() - t}ms"); shot("1-main") }
+    @Test fun a_mainScreen() { val t = System.currentTimeMillis(); launch(); assertTrue("화면에 일정이 보임", until(40_000) { js("document.documentElement.classList.contains('ready')&&document.body.innerText.includes('수학학원')") == "true" }); println("첫 화면 ${System.currentTimeMillis() - t}ms"); assertTrue("손대지 않아도 화면이 그려짐", until(30_000) { painted() }); println("첫 그리기 ${System.currentTimeMillis() - t}ms"); shot("1-main")
+        val t2 = System.currentTimeMillis(); launch(); Thread.sleep(300); assertTrue(until(20_000) { js("document.documentElement.classList.contains('ready')") == "true" && painted() }); println("두 번째 그리기 ${System.currentTimeMillis() - t2}ms") }
     @Test fun b_editorAndBack() {
-        launch(); assertTrue(until(30_000) { js("document.documentElement.classList.contains('ready')") == "true" }); Thread.sleep(1000); tap(".fab"); assertTrue("편집 창", until(8000) { js(open) == "true" }); shot("2-editor")
+        launch(); assertTrue(until(30_000) { js("document.documentElement.classList.contains('ready')") == "true" }); Thread.sleep(1000); tap(".fab"); assertTrue("편집 창", until(8000) { js(open) == "true" }); shot("2-editor"); tap(".when .pill:nth-child(2)"); assertTrue("시각 휠", until(4000) { js("!!document.querySelector('.wheels')") == "true" }); shot("2-wheel")
         dev.pressBack(); if (!until(3000) { js(open) == "false" }) dev.pressBack(); assertTrue("뒤로가기로 창이 닫힘", until(4000) { js(open) == "false" }); assertEquals("앱은 그대로", c.packageName, dev.currentPackageName)
     }
 
