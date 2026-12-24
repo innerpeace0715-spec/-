@@ -49,7 +49,7 @@ class DeviceTest {
     private fun web(): WebView? { var w: WebView? = null; inst.runOnMainSync { w = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).firstOrNull { it is MainActivity }?.let { ((it.findViewById<ViewGroup>(android.R.id.content)).getChildAt(0) as ViewGroup).getChildAt(0) as WebView } }; return w }
     private fun js(s: String): String { val w = web() ?: return ""; val l = CountDownLatch(1); var r = ""; inst.runOnMainSync { w.evaluateJavascript(s) { r = it; l.countDown() } }; l.await(5, TimeUnit.SECONDS); return r }
     /** 화면 속 요소를 실제 손가락 위치로 누른다 */
-    private fun tap(q: String) { val r = JSONArray(js("(()=>{const r=document.querySelector('$q').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2,devicePixelRatio]})()")); val p = IntArray(2); inst.runOnMainSync { web()!!.getLocationOnScreen(p) }; dev.click((r.getDouble(0) * r.getDouble(2)).toInt() + p[0], (r.getDouble(1) * r.getDouble(2)).toInt() + p[1]) }
+    private fun tap(q: String) { val r = JSONArray(js("(()=>{const r=document.querySelector('$q').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2,devicePixelRatio]})()")); val p = IntArray(2); val w = web()!!; inst.runOnMainSync { w.getLocationOnScreen(p) }; dev.click((r.getDouble(0) * r.getDouble(2)).toInt() + p[0], (r.getDouble(1) * r.getDouble(2)).toInt() + p[1]) }
     private val open = "!!document.querySelector('.layer')"
 
     @Test fun a_mainScreen() { val t = System.currentTimeMillis(); launch(); assertTrue("화면에 일정이 보임", until(40_000) { js("document.documentElement.classList.contains('ready')&&document.body.innerText.includes('수학학원')") == "true" }); println("첫 화면 ${System.currentTimeMillis() - t}ms"); shot("1-main") }
