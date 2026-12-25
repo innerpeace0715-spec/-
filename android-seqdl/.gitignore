@@ -1,0 +1,10 @@
+# 빌드 산출물
+build/
+app/build/
+.gradle/
+
+# 환경마다 다른 로컬 경로 (커밋하면 안 됨)
+local.properties
+
+.idea/
+*.iml

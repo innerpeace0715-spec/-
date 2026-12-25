@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 9 부터 평문 HTTP 는 기본 차단된다.
+  대상 사이트가 https 가 아니면 아래 domain 에 호스트를 추가한다.
+  예) <domain includeSubdomains="true">example.com</domain>
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false"/>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">localhost</domain>
+    </domain-config>
+</network-security-config>
