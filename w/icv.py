@@ -1,6 +1,6 @@
 from base import *
 import json,sys
-L=json.load(open('/home/claude/rd/layout1.json'))
+L=json.load(open('/home/user/-/rd/layout1.json'))
 # 나들목을 하늘에서, 그리고 갈라지는 곳을 운전 눈높이에서
 def shots(p,J,tag):
   kb=next(i for i in L['nt'] if L['edges'][i][0]==J);

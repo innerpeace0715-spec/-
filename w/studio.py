@@ -15,5 +15,5 @@ def shoot(file,parts,out,col='#8a1f1c',views=None,W=800,H=450,wheels=None):
         start(p,1280,720,out=0); s=p.ev("()=>1") ; r=p.pg.evaluate(JS,[file,parts,col,views,W,H,wheels]); p.dpr(r[0],r[1],1); p.pg.screenshot(path=out+'.png',clip=dict(x=0,y=0,width=r[0],height=r[1]))
 CAR=[[.62,6,1.3,.65],[2.55,6,1.5,.65],[1.57,6.6,.9,.65],[.25,3.6,.8,.55,40,0,1.0],[2.9,3.4,1.1,.7,40,0,-1.0],[1.2,3,1.5,.9,44,0,.4]]
 if __name__=='__main__':
-    k=sys.argv[1]; J=json.load(open('/home/claude/f/site/t/cars.json')); W=json.load(open('/home/claude/f/site/t/wh.json'))
+    k=sys.argv[1]; J=json.load(open('/home/user/-/f/site/t/cars.json')); W=json.load(open('/home/user/-/f/site/t/wh.json'))
     shoot('t/cars.json',[a for a in J if a==k or a in(k+'_dl',k+'_dr',k+'_hd')] if len(sys.argv)<4 else sys.argv[3].split(','),'st',sys.argv[2] if len(sys.argv)>2 else '#8a1f1c',CAR,800,450,W.get(k.replace('_l','').replace('_f','')))

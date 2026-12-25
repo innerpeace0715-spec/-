@@ -1,6 +1,6 @@
 import json,glob,re,hashlib,shutil
 D='/tmp/claude-tool-results/ad03497a-636f-5045-9ee8-d2a0cb585dbf/'
-S='/home/claude/g/site/assets/'
+S='/home/user/-/g/site/assets/'
 import os; os.makedirs(S,exist_ok=True)
 P={25697517:{},14073809:{}}
 for f in glob.glob(D+'*read_file-*.txt'):

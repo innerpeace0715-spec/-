@@ -32,5 +32,5 @@ def run(k,mn):
         P=np.array(G[a]['p']).reshape(-1,3);N=np.array(G[a]['n']).reshape(-1,3)/127;v=ao(P,N,t if a!=k+'_l' else bv([a]),20,.55);G[a]['w']=[int(min(255,max(0,(x-.06)*255*1.05))) for x in v]
     json.dump(d,open(f'out/{k}.json','w'));print(k,'ao',flush=True)
 if __name__=='__main__':
-    MN={m[0]:i for i,m in enumerate(json.load(open('/home/claude/f/site/assets/world.json'))['mats'])}
+    MN={m[0]:i for i,m in enumerate(json.load(open('/home/user/-/f/site/assets/world.json'))['mats'])}
     run(sys.argv[1],[MN['clear'],MN['glass']])

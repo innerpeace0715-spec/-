@@ -17,11 +17,11 @@ PRE="""()=>{const h=HW,x=h.x_,S=h.P,N=x('N');document.body.insertAdjacentHTML('b
  X.helm=(q,c)=>{q._hm=c};
  X.cam=async(u,v,y,tu,tv,ty,f,roll=0,n=22)=>{const a=X.w(u,v,y),b=X.w(tu,tv,ty);h.G.cine=(E,k)=>{S.p.copy(X.o);S.hide=1;k.position.copy(a);k.up.set(Math.sin(roll),Math.cos(roll),0);k.fov=f;k.updateProjectionMatrix();k.lookAt(b);for(const q of x('Wt'))if(!X.D.includes(q)&&X.clean&&Math.hypot(q.p.x-X.o.x,q.p.z-X.o.z)<30)q.p.y=-500;for(const q of X.D){q.h=q._s[0];q.pose=q._s[1];q.ph=q._s[2];q.am=q._s[3];q.fph=q._s[4];q.lean=q._s[5];q.v=0;q.D=5;if(q._y!==void 0)q.p.y=q._y}};await R(n);await shot()};
  const nf0=x('nf');x('nf=(function(o){return function(e,t,n,i,...r){if(e===S.look&&window.X&&window.X.on)return;return o(e,t,n,i,...r)}})(nf)');X.on=1}"""
-R=open('/home/claude/w/cmcp.js').read()
+R=open('/home/user/-/w/cmcp.js').read()
 import re
 P_={m[1]:m[2] for m in re.finditer(r'//@(\w+)\n(.*?)(?=//@|\Z)',R,re.S)}
 with P() as p:
   start(p,1120,752,out=1);p.ev(PRE)
   for k,b in P_.items():
     if only and k not in only:continue
-    r=p.ev("async()=>{const h=HW,x=h.x_,S=h.P,N=x('N');"+b+";return h.G.errN||0}");p.pg.screenshot(path=f'/home/claude/cmc/{k}.png',timeout=120000);print(k,r,flush=True)
+    r=p.ev("async()=>{const h=HW,x=h.x_,S=h.P,N=x('N');"+b+";return h.G.errN||0}");p.pg.screenshot(path=f'/home/user/-/cmc/{k}.png',timeout=120000);print(k,r,flush=True)

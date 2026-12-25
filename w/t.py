@@ -14,4 +14,4 @@ class P:
     def ev(s,js,*a):
         try: return s.pg.evaluate(js,*a)
         except Exception as e: print('EVFAIL',str(e)[:500]); raise SystemExit(1)
-    def shot(s,n): s.pg.screenshot(path=f'/home/claude/w/{n}.png',timeout=120000)
+    def shot(s,n): s.pg.screenshot(path=f'/home/user/-/w/{n}.png',timeout=120000)

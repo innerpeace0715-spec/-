@@ -574,7 +574,7 @@ def _pkm():
     for sg in(1,-1):o.strap([(gz+20,y-14),(gz-60,y-24),(gz-190,y-30)],6,8,'metal_k',2.4,sg*13);o.bx(sg*13,y-31,gz-196,12,10,18,'metal_k',2)
     return o
 if __name__=='__main__':
-    MN={m[0]:i for i,m in enumerate(json.load(open('/home/claude/f/site/assets/world.json'))['mats'])};R={};ks=sys.argv[2:] or list(X)
+    MN={m[0]:i for i,m in enumerate(json.load(open('/home/user/-/f/site/assets/world.json'))['mats'])};R={};ks=sys.argv[2:] or list(X)
     for k in ks:
         o=X[k]()
         if o.p:R['w_'+k]=o.pack(MN);P=np.array(R['w_'+k]['p']).reshape(-1,3);print(k,len(P),len(R['w_'+k]['i'])//3,P.min(0).round(3),P.max(0).round(3),flush=True)

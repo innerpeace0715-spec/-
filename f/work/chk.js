@@ -1,4 +1,4 @@
-const acorn=require('acorn'),fs=require('fs');const s=fs.readFileSync(process.argv[2]||'/home/claude/f/site/app.js','utf8');const ast=acorn.parse(s,{ecmaVersion:'latest'});
+const acorn=require('acorn'),fs=require('fs');const s=fs.readFileSync(process.argv[2]||'/home/user/-/f/site/app.js','utf8');const ast=acorn.parse(s,{ecmaVersion:'latest'});
 const pats=(p,f)=>{if(!p)return;switch(p.type){case'Identifier':f(p.name);break;case'ObjectPattern':p.properties.forEach(q=>pats(q.type==='RestElement'?q.argument:q.value,f));break;case'ArrayPattern':p.elements.forEach(q=>pats(q,f));break;case'AssignmentPattern':pats(p.left,f);break;case'RestElement':pats(p.argument,f)}};
 const free=new Map();let sc=null;const push=()=>sc={p:sc,d:new Map()},pop=()=>sc=sc.p;
 const hoist=(st,fn)=>{const w=n=>{if(!n||typeof n!=='object')return;if(Array.isArray(n)){n.forEach(w);return}if(/Function/.test(n.type)||n.type==='ClassDeclaration'||n.type==='ClassExpression'){return}if(n.type==='VariableDeclaration'&&n.kind==='var')n.declarations.forEach(d=>pats(d.id,x=>dec(x,'var',n.start)));for(const k in n)if(k!=='type'&&typeof n[k]==='object')w(n[k])};w(st)};

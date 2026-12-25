@@ -2,7 +2,7 @@ import sys,json,os
 import cars,detail
 from cars import *
 from hull import Hull
-MN={m[0]:i for i,m in enumerate(json.load(open('/home/claude/f/site/assets/world.json'))['mats'])}
+MN={m[0]:i for i,m in enumerate(json.load(open('/home/user/-/f/site/assets/world.json'))['mats'])}
 for k in sys.argv[1:]:
     f=f'out/{k}.json'
     if not os.path.exists(f):continue

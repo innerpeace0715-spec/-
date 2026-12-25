@@ -17,8 +17,8 @@ def ink(p,o):
     d=np.hypot(u-np.round(u),t-np.round(t));L=cv2.GaussianBlur(g,(0,0),6)/255;r=np.clip((.46-L)*.95,0,.40);dots=np.clip((d-r)*p_/1.6+.5,0,1);dots=np.where(L<.46,.80+.20*dots,1)
     c=c*(e*dots)[...,None];pa=np.array([222,238,246],np.float32);c=c*(.94+.06*pa/255)
     c=np.clip(c+10*(1-c/255),0,255).astype(np.uint8);c=cv2.resize(c,(1120,752),interpolation=cv2.INTER_AREA);cv2.imwrite(o,c,[cv2.IMWRITE_JPEG_QUALITY,80])
-for p in sorted(glob.glob('/home/claude/cmc/[a-d][0-9].png')):
-    if len(sys.argv)<2 or os.path.basename(p)[:2] in sys.argv[1:]:ink(p,'/home/claude/f/site/assets/cmc/'+os.path.basename(p)[:2]+'.jpg')
-f=sorted(glob.glob('/home/claude/f/site/assets/cmc/*.jpg'));im=[cv2.resize(cv2.imread(x),(480,322)) for x in f]
+for p in sorted(glob.glob('/home/user/-/cmc/[a-d][0-9].png')):
+    if len(sys.argv)<2 or os.path.basename(p)[:2] in sys.argv[1:]:ink(p,'/home/user/-/f/site/assets/cmc/'+os.path.basename(p)[:2]+'.jpg')
+f=sorted(glob.glob('/home/user/-/f/site/assets/cmc/*.jpg'));im=[cv2.resize(cv2.imread(x),(480,322)) for x in f]
 while len(im)%4:im.append(im[0]*0)
-cv2.imwrite('/home/claude/cmc/_m.jpg',np.vstack([np.hstack(im[i:i+4]) for i in range(0,len(im),4)]))
+cv2.imwrite('/home/user/-/cmc/_m.jpg',np.vstack([np.hstack(im[i:i+4]) for i in range(0,len(im),4)]))

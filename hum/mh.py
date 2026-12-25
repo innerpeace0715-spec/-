@@ -1,5 +1,5 @@
 import gzip,json,glob,numpy as np
-R=glob.glob('/home/claude/ext/ara3d-data*/package/assets/')[0]
+R=glob.glob('/home/user/-/ext/ara3d-data*/package/assets/')[0]
 def pack(f):
     b=gzip.decompress(open(R+f,'rb').read());n=int.from_bytes(b[4:8],'little');h=json.loads(b[8:8+n].decode().rstrip('\0 '));o=8+n
     A={}

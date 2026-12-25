@@ -1,6 +1,6 @@
 import bpy,json,sys,math,numpy as np
 # prev.py 출력 W H spp "색" 차 ... : 차마다 앞/옆/뒤 (Cycles)
-W=json.load(open('/home/claude/f/site/assets/world.json'))['mats'];MN=[m[0] for m in W]
+W=json.load(open('/home/user/-/f/site/assets/world.json'))['mats'];MN=[m[0] for m in W]
 def setup(w,h,spp):
     bpy.ops.wm.read_factory_settings(use_empty=True);S=bpy.context.scene;S.render.engine='CYCLES';S.cycles.samples=spp;S.cycles.use_denoising=True;S.render.resolution_x=w;S.render.resolution_y=h;S.render.threads_mode='AUTO';S.cycles.max_bounces=5;S.view_settings.view_transform='AgX';S.render.image_settings.file_format='PNG'
     wd=bpy.data.worlds.new('w');S.world=wd;wd.use_nodes=True;nt=wd.node_tree;t=nt.nodes.new('ShaderNodeTexCoord');sp=nt.nodes.new('ShaderNodeSeparateXYZ');r=nt.nodes.new('ShaderNodeValToRGB');nt.links.new(t.outputs['Generated'],sp.inputs[0]);nt.links.new(sp.outputs[2],r.inputs[0]);e=r.color_ramp.elements;e[0].position=0;e[0].color=(.05,.05,.055,1);e[1].position=1;e[1].color=(.25,.4,.75,1)

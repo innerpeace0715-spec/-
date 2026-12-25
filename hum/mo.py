@@ -2,9 +2,9 @@ import numpy as np,glob,re,os,pickle
 from scipy.spatial.transform import Rotation as Ro
 import sk
 from sk import ID,PAR,NB
-D='/home/claude/cmu/data/'
+D='/home/user/-/cmu/data/'
 def bvh(n):
-    c=f'/home/claude/hum/out/bvh_{n}.npz'
+    c=f'/home/user/-/hum/out/bvh_{n}.npz'
     if os.path.exists(c):
         z=np.load(c,allow_pickle=True);return z['N'].tolist(),z['par'],z['off'],z['pos'],z['ang'],float(z['ft'])
     f=glob.glob(D+f'*/{n}.bvh')[0];L=open(f).read().split('\n');N=[];par=[];off=[];ch=[];st=[];i=0

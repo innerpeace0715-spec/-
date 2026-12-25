@@ -30,4 +30,4 @@ if __name__=='__main__':
         if e[3]+e[4]>l*.96:k=l*.96/(e[3]+e[4]);e[3]*=k;e[4]*=k
         if len(e[6])!=len(e[5])//3:print('br',i,len(e[6]),len(e[5])//3)
     bad=[i for i,e in enumerate(E) if not np.isfinite(np.array(e[5])).all() or len(e[6])!=len(e[5])//3 or e[3]+e[4]>arc(P(i))[-1]];print('이상 간선',len(bad),bad[:10])
-    json.dump(L,open('/home/claude/rd/layout1.json','w'),separators=(',',':'),ensure_ascii=False,default=float);print(os.path.getsize('/home/claude/rd/layout1.json'))
+    json.dump(L,open('/home/user/-/rd/layout1.json','w'),separators=(',',':'),ensure_ascii=False,default=float);print(os.path.getsize('/home/user/-/rd/layout1.json'))

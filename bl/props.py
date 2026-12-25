@@ -345,7 +345,7 @@ ALL={'n_dor':door,'n_vnt':vent,'n_pip':pipe,'n_gas':gas,'n_wac':wac,'n_wlp':wlam
 'bush':bush,'lamp':lamp,'bench':bench,'busstop':busstop,'bin':bin_,'vend':vend,'pole':pole,
 'n_hyd':hydrant,'n_bol':bollard,'n_pla':planter,'n_pbx':pbox,'n_abd':aboard,'n_rck':rack,'n_kck':kick,'n_pst':postbox,'n_acu':acu,'n_caf':cafe,'n_dmp':dump,'n_man':manhole}
 if __name__=='__main__':
-    MN={m[0]:i for i,m in enumerate(json.load(open('/home/claude/f/site/assets/world.json'))['mats'])};R={}
+    MN={m[0]:i for i,m in enumerate(json.load(open('/home/user/-/f/site/assets/world.json'))['mats'])};R={}
     for k in sys.argv[2:] or ALL:
         o=ALL[k]();o.weld();R[k]=o.pack(MN);P=np.array(o.p,float);print(k,len(o.p),len(o.i)//3,P.min(0).round(2),P.max(0).round(2),flush=True)
     json.dump({'g':R},open(sys.argv[1],'w'))

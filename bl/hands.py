@@ -45,7 +45,7 @@ def tube(g,P,R,mat,n=22,cuff=None,wr=0):
         for k in range(n):a,c=b+i*n+k,b+i*n+(k+1)%n;g.i+=[a,a+n,c+n,a,c+n,c]
 def path(a,b,n):a,b=np.array(a,float),np.array(b,float);return [a+(b-a)*t for t in np.linspace(0,1,n)]
 if __name__=='__main__':
-    MN={m[0]:i for i,m in enumerate(json.load(open('/home/claude/f/site/assets/world.json'))['mats'])};d=json.load(open('out/guns.json'))
+    MN={m[0]:i for i,m in enumerate(json.load(open('/home/user/-/f/site/assets/world.json'))['mats'])};d=json.load(open('out/guns.json'))
     for nm,B,w,e in(('r',right(),(-6,-68,-104),(-62,-196,-330)),('l',left(),(36,-73,-84),(120,-200,-330))):
         o=mesh(B);V,N,F=fin(o,.34);g=G()
         for v,n in zip(V,N):g.p.append((v[0]*S,v[1]*S,v[2]*S));g.n.append(n);g.m.append('shirt')

@@ -1,5 +1,5 @@
 import sys,re
-L=open('/home/claude/g/read/k.js',encoding='utf8').read().split('\n')
+L=open('/home/user/-/g/read/k.js',encoding='utf8').read().split('\n')
 r=re.compile(sys.argv[1]);n=int(sys.argv[2]) if len(sys.argv)>2 else 60
 c=0
 for i,l in enumerate(L,1):

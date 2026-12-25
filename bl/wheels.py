@@ -160,7 +160,7 @@ def caliper(c):
     for a in(-.22,0,.22):o.lathe([(.042,.17),(.040,.182),(0,.184)],c,14,(0,-.50*math.sin(a),.50*math.cos(a)),'x')
     return o
 if __name__=='__main__':
-    MN={m[0]:i for i,m in enumerate(json.load(open('/home/claude/f/site/assets/world.json'))['mats'])};R={}
+    MN={m[0]:i for i,m in enumerate(json.load(open('/home/user/-/f/site/assets/world.json'))['mats'])};R={}
     ks=[int(x) for x in sys.argv[2:]] or range(11)
     for k in ks:
         o=make(k);o.weld();R[f'wheel{k}']=o.pack(MN);print(k,len(o.p),len(o.i)//3,flush=True)

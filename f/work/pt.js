@@ -1,6 +1,6 @@
 const fs=require('fs'),cp=require('child_process');
-cp.execSync('mkdir -p t1 && cd t1 && node ../map.js /home/claude/g/orig.js ../s1.js 2>/dev/null');
-const A=fs.readFileSync('/home/claude/g/orig.js','utf8'),S=fs.readFileSync('s1.js','utf8');
+cp.execSync('mkdir -p t1 && cd t1 && node ../map.js /home/user/-/g/orig.js ../s1.js 2>/dev/null');
+const A=fs.readFileSync('/home/user/-/g/orig.js','utf8'),S=fs.readFileSync('s1.js','utf8');
 const dA=JSON.parse(fs.readFileSync('defsA.json')),dS=JSON.parse(fs.readFileSync('t1/defsB.json'));
 const EX=dS.splice(2787,1);if(dA.length!==dS.length)throw 'len';
 const map=JSON.parse(fs.readFileSync('map.json')),chg=JSON.parse(fs.readFileSync('chg.json'));const cs=new Set(chg.map(c=>c[5]));

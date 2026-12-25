@@ -1,7 +1,7 @@
 import json,base64,numpy as np,math
-SRC='/home/claude/rd/layout0.json'
+SRC='/home/user/-/rd/layout0.json'
 import os,shutil
-if not os.path.exists(SRC):shutil.copy('/home/claude/f/site/assets/layout.json',SRC)
+if not os.path.exists(SRC):shutil.copy('/home/user/-/f/site/assets/layout.json',SRC)
 L=json.load(open(SRC));HALF,CELL,n=L['half'],L['cell'],L['n']
 def ter():
     s=np.frombuffer(base64.b64decode(L['ter']),dtype=np.int8);o=np.frombuffer(base64.b64decode(L['terx']),dtype=np.int16)

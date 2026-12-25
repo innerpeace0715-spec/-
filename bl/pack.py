@@ -14,7 +14,7 @@ def enc(R):
     return g
 if __name__=='__main__':
     import os
-    S='/home/claude/f/site/assets/';os.makedirs(S+'cars',exist_ok=True);O={'car':{},'geo':{},'meta':{},'near':{},'wd':[]};tot=0
+    S='/home/user/-/f/site/assets/';os.makedirs(S+'cars',exist_ok=True);O={'car':{},'geo':{},'meta':{},'near':{},'wd':[]};tot=0
     gz=lambda D:{'z':b64(gzip.compress(json.dumps(D,separators=(',',':')).encode(),9))}
     for f in ['out/props.json','out/wheels.json']+sorted(glob.glob('out/*.json')):
         k=f.split('/')[-1][:-5];car=k.startswith('car_')

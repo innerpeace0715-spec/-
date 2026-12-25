@@ -2,7 +2,7 @@ import json,base64,numpy as np
 W=None
 def load():
     global W
-    if W is None:W=json.load(open('/home/claude/f/site/assets/world.json'))
+    if W is None:W=json.load(open('/home/user/-/f/site/assets/world.json'))
     return W
 def fS(e,t,n,i,dt):
     e=np.frombuffer(e,np.uint8);o=np.zeros((t,n),np.int64)

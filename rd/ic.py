@@ -15,7 +15,7 @@ def herm(p0,d0,p1,d1,k0,k1,n_=60):
 def rmin(q):
     a,b,c=q[:-2],q[1:-1],q[2:];A=np.hypot(*(b-a).T);B=np.hypot(*(c-b).T);C=np.hypot(*(c-a).T);ar=abs((b-a)[:,0]*(c-a)[:,1]-(b-a)[:,1]*(c-a)[:,0])/2;return (A*B*C/(4*np.maximum(ar,1e-9))).min()
 def gnd(x,z):return H(x,z)+.4
-DIM=json.loads(open('/home/claude/rd/dim.txt').read());TOWN={};TDIR={};log=[];newE=[];em=[];nt=[];grp={};jc={};icn=[];void=set();lines=[]
+DIM=json.loads(open('/home/user/-/rd/dim.txt').read());TOWN={};TDIR={};log=[];newE=[];em=[];nt=[];grp={};jc={};icn=[];void=set();lines=[]
 def node(x,y,z):N.append([round(x,2),round(y,2),round(z,2),0]);return len(N)-1
 def edge(a,b,c,p,br=None,ow=0,i=None,hi=None):
     e=[a,b,c,4.5,4.5,[round(float(v),2) for v in p.reshape(-1)],br or '0'*len(p)]

@@ -1,5 +1,5 @@
 import json
-w=json.load(open('/home/claude/g/site/assets/world.json'));s=json.load(open('/home/claude/g/site/assets/shops.json'))
+w=json.load(open('/home/user/-/g/site/assets/world.json'));s=json.load(open('/home/user/-/g/site/assets/shops.json'))
 print(w.keys(),s.keys(),len(w['geo']),len(s['geo']))
 for k,v in w['meta'].items():
     if k.startswith('car_'): print(k,json.dumps(v))

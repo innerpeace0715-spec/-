@@ -323,7 +323,7 @@ ALL={
 }
 import vlt
 ALL['car_vlt']=vlt.D
-MATN={m[0] for m in json.load(open('/home/claude/f/site/assets/world.json'))['mats']}
+MATN={m[0] for m in json.load(open('/home/user/-/f/site/assets/world.json'))['mats']}
 def _lift(D,h,wh,xt):
     def fn(q):
         O=build(D,q)
@@ -470,7 +470,7 @@ A2.update({
 'car_box':lambda:make(5.10,1.74,1.98,W2(.75,.30,1.70,-1.72,.19),2.50,.88,2.40,1.74,0,1.0,0,1.0,(1.13,1.10),1.06,(1.09,1.10,1.11),0,'trk','trk',box=1,pil=1,Wt=.70,gc=.24,cab=1,hinge=2.16,doors=2,dbl=.16,sc=.5,scx=dict(rk=.01,C=.012,ln=.03),tuck=.008,xt=_trk(.80,1.90,'white'),qw=0,exh=0,plate=0),
 })
 if __name__=='__main__':
-    MN={m[0]:i for i,m in enumerate(json.load(open('/home/claude/f/site/assets/world.json'))['mats'])};k,out=sys.argv[1],sys.argv[2];KEY[0]=k;fast=len(sys.argv)>3;R={};D=ALL[k]()
+    MN={m[0]:i for i,m in enumerate(json.load(open('/home/user/-/f/site/assets/world.json'))['mats'])};k,out=sys.argv[1],sys.argv[2];KEY[0]=k;fast=len(sys.argv)>3;R={};D=ALL[k]()
     O=(D['fn'] if 'fn' in D else lambda q:build(D,q))(int(sys.argv[4]) if len(sys.argv)>4 else 0)
     for t in O:O[t].weld();R[k+t]=O[t].pack(MN)
     z_=detail.cabin(k)
