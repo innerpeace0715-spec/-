@@ -29,24 +29,25 @@ Verify what you can offline: node syntax, a small standalone three.js page in th
 ])
 if (!built[0] || !built[1]) { log('One of the two modules did not finish; integration will have to complete it') }
 
+const RESUME = `NOTE ON RESUMING: an earlier attempt at this stage was cut off part-way by a usage limit, so first inspect the current state (git status, git log -5) and continue rather than redo. Facts since then: f/src/build.js was reset and now lists a new module 'ent.js' just before 'ui.js' (keep it; put 'huma.js','hum.js' before 'ent.js'); the earlier half-made build.js edit is saved as wip/hum/build_js.patch; f/src/s.js and f/src/patch.js gained a fix for entering houses and the mansion pool; there is a new regression test w/ent.py that must print "ent.py ALL OK" and belongs with sm.py, sv.py, soak.py and arm2.py; the test browser on port 9333 was stopped to free memory, start it again with w/up.py when you need it and expect that it can crash under memory pressure (reload and continue). MEMORY RULE (the machine has 15 GB shared by five jobs and ran out once): before any Blender or other heavy process run \`free -m\`; if the available column is under 4000 MB wait a minute and check again; keep one heavy process under about 2.5 GB (smaller images, fewer subdivisions, tiles) and never run two of your own at once; if a process is killed, lower its memory instead of retrying unchanged. `
 phase('Integrate')
-const integ = await agent(`${COMMON}
+const integ = await agent(`${RESUME}${COMMON}
 ${CHROME}
 YOUR PART: integration. Two modules were just written in parallel: f/src/huma.js (motion) and f/src/hum.js (rendering). Their reports: ${JSON.stringify(built)}
 Add them to the array in f/src/build.js right before ui.js, build, and run the real game. Make it work: the main character, pedestrians, the nine story characters (XA), police, bus passengers, drivers, motorbike riders, aiming with pistol and rifle, sitting, falling and getting up, the wardrobe with several garments and colours. Fix whatever is wrong in either module. Take in-game screenshots at normal play distance and close up on faces (day and night), save them under w/ with names starting hum_, and LOOK at each one with Read; keep improving until the people are clearly better than w/f0.png (legacy). Pay attention to: arms/hands, eyes, neck seam, hairline, cloth texture, clipping, floating or sinking feet, foot sliding, guns not in the hand, colour of clothes equal to the chosen one. Then compare performance with w/pf.py against the baseline (city step 2.26/2.16/1.9 ms, 464-467 draw calls, 2.01-2.03M triangles; residential 0.87/1.1/0.8 ms, 423-428 calls, 1.03-1.05M triangles, heap 442 MB) and keep the added cost small, with the low/medium caps suitable for a tablet. Finally run, one after another, w/sm.py, w/sv.py, w/soak.py, w/arm2.py and report their real output.`, { label: 'integrate', phase: 'Integrate', schema: INTEG })
 
 phase('Review')
 const reviews = await parallel([
-  () => agent(`You are an independent reviewer who did not take part in making this. ${COMMON}
+  () => agent(`You are an independent reviewer who did not take part in making this. ${RESUME}${COMMON}
 Do not edit files and do not use the browser. Judge ONLY the images. New in-game screenshots: ${JSON.stringify(integ && integ.screenshots)}. Legacy reference: /home/user/-/w/f0.png and the user's complaint image /root/.claude/uploads/aca555f0-68b5-5b60-8006-ae6eb3547967/da2f8076-image.jpg. Open every one with Read, zoom by cropping with Python where needed. Be a harsh art director: list every visible flaw in faces, eyes, hair, skin, hands, cloth, posture, clipping and lighting, ordered by how much a player would notice, with the exact image and position. State honestly how far this is from Resident Evil 2 Remake.`, { label: 'review:looks', phase: 'Review', schema: FIND }),
-  () => agent(`You are an independent reviewer who did not take part in making this. ${COMMON}
+  () => agent(`You are an independent reviewer who did not take part in making this. ${RESUME}${COMMON}
 Do not edit files and do not use the browser. Read f/src/hum.js, f/src/huma.js, hum/anp.py and the change to f/src/build.js (git diff and git status), and the parts of the built game they touch. Hunt for real defects: lost clothing or colour options, story characters or special heads drawn wrong, old saves, bus passengers, multiplayer remote players, wrong hand or side for weapons, first-person view, state leaks, NaN paths, asset-load failure, shader compile failure on mobile GPUs (precision, attribute count, texture units, float texture filtering), GPU memory on a tablet, per-frame allocation, quality setting changes at run time. Give file and line plus a concrete failing scenario; leave out guesses.`, { label: 'review:code', phase: 'Review', schema: FIND }),
 ])
 
 phase('Fix')
 const list = reviews.filter(Boolean).flatMap(r => r.findings)
 log(`${list.length} review findings to handle; ${reviews.filter(Boolean).length} of 2 reviewers finished`)
-const fixed = await agent(`${COMMON}
+const fixed = await agent(`${RESUME}${COMMON}
 ${CHROME}
 YOUR PART: fixing. Integration report: ${JSON.stringify(integ)}
 Independent review findings: ${JSON.stringify(list)}
