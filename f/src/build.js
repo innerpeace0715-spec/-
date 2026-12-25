@@ -15,7 +15,7 @@ rep.sort((x,y)=>y[0]-x[0]);let last=1e12;for(const [a,b,t] of rep){if(b>last)thr
 src=upU(src);
 const P=(a,b,n=1)=>{const A=upU(esc(a));const c=src.split(A).length-1;if(c!==n)throw Error(`PATCH count=${c}: ${a.slice(0,160)}`);src=src.split(A).join(esc(b))};
 require('./patch.js')(P,()=>src);
-const code=['a.js','b.js','c.js','d.js','e.js','p.js','g.js','k.js','h.js','w.js','m.js','s.js','t.js','y.js','r.js','n.js','o.js','u.js','q.js','i.js','v.js','z.js','j.js','l.js','gar.js','ad.js','fac.js','chr.js','mot.js','gun.js','act.js','opt.js','pol.js','hit.js','ramp.js','gd.js','cmc.js','tut.js','sty.js','bus2.js','new6.js','say.js','foe.js','arm.js','ui.js'].map(f=>fs.readFileSync(S+f,'utf8')).join('\n');
+const code=['a.js','b.js','c.js','d.js','e.js','p.js','g.js','k.js','h.js','w.js','m.js','s.js','t.js','y.js','r.js','n.js','o.js','u.js','q.js','i.js','v.js','z.js','j.js','l.js','gar.js','ad.js','fac.js','chr.js','mot.js','gun.js','act.js','opt.js','pol.js','hit.js','ramp.js','gd.js','cmc.js','tut.js','sty.js','bus2.js','new6.js','say.js','foe.js','arm.js','ent.js','ui.js'].map(f=>fs.readFileSync(S+f,'utf8')).join('\n');
 const k='fJ().catch(e=>';const i=src.lastIndexOf(k);if(i<0)throw Error('boot');
 const hook='\nsetTimeout(function hx(){window.HW?Object.assign(window.HW,{law:hwxL,f1:di,go:wc,W2:hwxW,x_:n=>eval(n)}):setTimeout(hx,500)},500);\n';
 const mk=h=>src.slice(0,i)+'\n'+esc(code)+h+src.slice(i);

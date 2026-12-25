@@ -413,4 +413,10 @@ P('if(g.trc.length&&OX(e,t,n),g.wheel)return WX(e,t,n);','if(g.trc.length&&OX(e,
 P('let f=BX();if(f.length>1){g.wheel={K:f,i:Math.max(0,f.indexOf(ri())),t:0,x:0,y:0},B.wh=B.src==="touch"?B.wh||[0,0]:null,V("ui");return}}','hxwO();return}');
 P('else if(t==="guns")yD(e)','else if(t==="guns")(qt(),hxwO("q",e))');
 P('S.wT&&!o&&(S.wT=0,i8(1))','S.wT&&!o&&(S.wT=0,B.src==="touch"?hxwO():i8(1))');
+P('e&&(e.col=[...e.col,[-7,13.05,6.8,.55,0,1.3]','e&&(e.col=[...hxyYard(e.col),[-7,13.05,6.8,.55,0,1.3]');
+P('S.p.y<a.y+.95?a.y+1.2:0','S.p.y<a.y+.95?a.y+1.38:0');
+P('return/^(house|hut|lodge|adobe|farmhouse|villa)$/.test(e.t)?','return/^(house|hut|lodge|adobe|farmhouse|villa|mansion)$/.test(e.t)?');
+P('ms.set(S.p.x,S.p.y+(S.down>0?.6:1.52),S.p.z)','ms.set(S.p.x,S.p.y+(S.down>0?.6:1.52)+hxyCam(),S.p.z)');
+P('F(h,8.4,11.6),3)],null,{air:1})','F(h,9.6,11),3)],null,{air:1})');
+P('envMapIntensity:1.1,depthWrite:!1})),Vu.onBeforeRender','envMapIntensity:1.1,depthWrite:!1,side:N.DoubleSide})),Vu.onBeforeRender');
 };

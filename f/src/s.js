@@ -20,8 +20,9 @@ for(let t=0;t<n0;t+=3){let T=[G.i[t],G.i[t+1],G.i[t+2]],q=T.map(V_);if(q.some(v=
 G.i=I}
 /* 짓기 직전: 나가는 문을 건물의 실제 문 자리로 옮긴다 */
 function hwxSeam(e,t){let b=e.b,X=e.spots.find(s=>s.act==="exit"&&s.dr!==void 0),L=X&&e.leaf[X.dr];e.gap=null;if(e.f===0&&L){let hg=L.t==="h",cx=hg?L.x+.48*Math.cos(L.r):L.x,cz=hg?L.z-.48*Math.sin(L.r):L.z,ten=e.ten,tx,tz;if(Math.cos(L.r)<-.9||Math.abs(Math.sin(L.r))<.2){if(ten&&ten.lx!==void 0&&ten.dx!==void 0){[tx,tz]=Pn(b,ten.dx,ten.dz)}else if(b.m.dp){tx=b.m.dp[0];tz=b.m.dp[1]}else{tx=0;tz=b.d/2}
- let dx=tx-cx,dz=tz-.12-cz;hwxShf(e,dx,dz);e.gap={x:cx+dx,z:cz+dz,w:hg?.42:.76,L}}}
-if(e.lift)hwxHole(e.g,(x,z)=>hwxLL(e,x,z),.65,2.2,.22)}
+ let dx=tx-cx,dz=tz-.12-cz;/* 방이 문 바깥쪽(+z)으로 놓이는 집(내 단독주택·저택)은 문턱 나들이를 쓰지 않는다: 들어가자마자 밖으로 내보내던 것 */if(e.spawn?e.spawn[1]>cz+.3:e.W?(e.W[2]+e.W[3])/2>cz:!1)return hwxSeamL(e);hwxShf(e,dx,dz);e.gap={x:cx+dx,z:cz+dz,w:hg?.42:.76,L}}}
+hwxSeamL(e)}
+function hwxSeamL(e){if(e.lift)hwxHole(e.g,(x,z)=>hwxLL(e,x,z),.65,2.2,.22)}
 function hwxShf(e,dx,dz){let G=e.g;for(let i=0;i<G.p.length;i+=3){G.p[i]+=dx;G.p[i+2]+=dz}for(let c of e.col){c[0]+=dx;c[1]+=dz}for(let s of e.spots){s.lx+=dx;s.lz+=dz}for(let l of e.leaf){l.x+=dx;l.z+=dz}if(e.lift){e.lift[0]+=dx;e.lift[1]+=dz}if(e.W)e.W=[e.W[0]+dx,e.W[1]+dx,e.W[2]+dz,e.W[3]+dz];if(e.spawn){e.spawn=[e.spawn[0]+dx,e.spawn[1]+dz,e.spawn[2]]}for(let c of e.cars||[]){c[2]+=dx;c[3]+=dz}if(e.shut)e.shut=[e.shut[0]+dx,e.shut[1]+dz,...e.shut.slice(2)];
 let[ax,az]=me(e.b,0,0),[bx,bz]=me(e.b,dx,dz),wx=bx-ax,wz=bz-az;for(let p of Wt)if(p.inn&&p.p.y>e.y-.6&&p.p.y<e.y+2.5&&!p.hwS){p.hwS=1;p.p.x+=wx;p.p.z+=wz;if(p.post){p.post=[p.post[0]+wx,p.post[1]+wz,...p.post.slice(2)]}}for(let k of["tvs","scr","mir","fan"])if(Array.isArray(e[k]))for(let q of e[k]){if(q&&typeof q.x=="number"&&typeof q.z=="number"){q.x+=k==="tvs"?dx:dx;q.z+=dz}}}
 /* 지은 뒤: 문턱과 엘리베이터 칸 안을 걸을 수 있게 한다 */
