@@ -35,6 +35,9 @@
 - 일반 집(house)은 `w/sm.py` 에서 키보드로 걸어 들어가진다. 터치 조이스틱으로는 확인 못 했다. 내 집은 문 3.4m 안에서 "우리 집으로".
 - 고칠 방향: 물속에서 밀려나지 않게, 데크 어디서나 들어가고 나오게, 진입로 턱 없애기(경사), 현관 "들어가기" 눌러 확인, 집 문 앞 안내 표시.
 
+## 게시
+- 2026-12-25 14:15 UTC 판 `1798208118-84fc`(수영장·집 들어가기 고침). 그 앞 판은 `1798198514-9eda`. 올린 파일: app.js, DEV_LOG.md.
+
 ## 완료 산출물
 - 커밋된 것: `hum/*.py`, `f/site/assets/hum/{hum.json,f*.webp,c*.webp,h*.webp}`, `docs/HUM_PLAN.md`
 - 이번에 올린 미완성: `f/src/hum.js`, `f/src/huma.js`(아직 빌드 목록에 없음), `hum/anp.py`, `f/site/assets/hum/anim.json`, `hum/hero*`, `hum/ex*.py`, `wip/`

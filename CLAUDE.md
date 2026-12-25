@@ -44,12 +44,12 @@ python3 setup.py fetch      # 사람 모델을 이어서 만들 때만 (폴더 �
 
 ## 시험
 - 시험 도구는 `w/`. **한 번에 하나만 돌린다**(같은 크롬 창을 쓴다). 그래픽 카드 없이 돌리면 첫 화면을 그리는 데 1분 안팎 걸린다. 그래픽 카드가 있으면 `ANGLE=d3d11`(윈도우), `ANGLE=metal`(맥)로 `w/up.py` 를 띄운다.
-- 게시 전 회귀: `sm.py`(건물 출입), `sv.py`(저장), `soak.py`(60초 무작위 조작), `arm2.py`(무기 창). 화면 모양은 `uia.py 가로 세로 이름`, UI 동작은 `uib.py`.
+- 게시 전 회귀: `sm.py`(건물 출입), `sv.py`(저장), `soak.py`(60초 무작위 조작), `arm2.py`(무기 창), `ent.py`(저택·내 집·수영장 들고 나기). 화면 모양은 `uia.py 가로 세로 이름`, UI 동작은 `uib.py`.
 - `HW.x_('식')` 으로 게임 안쪽 변수를 읽고 실행한다. `w/lib.js` 의 `go, car, foot, R(프레임), shot`, `w/bot.js` 의 `kd, tap, mi, dlg` 를 쓴다.
 - 끝에 `favicon` 404가 하나 나올 수 있다. 어떤 주소인지 확인하지는 못했다.
 
 ## 게시
-- 주소 https://claude.ai/artifact/4rjXybw2z5GKUCeLfhKUkJ , slug `1f3d12c1-2f2c-4838-bd16-ec72cb2047eb`, 넘길 때의 판 `1798198514-9eda`.
+- 주소 https://claude.ai/artifact/4rjXybw2z5GKUCeLfhKUkJ , slug `1f3d12c1-2f2c-4838-bd16-ec72cb2047eb`, 넘길 때의 판 `1798198514-9eda`, 2026-12-25 밤에 올린 판 `1798208118-84fc`.
 - 이미 공개(public)된 아티팩트다. 올릴 때 `shared_live: "public"`, `artifact_title: "해원시 (Copy)"`, `base_version` 은 그때의 최신 판을 읽어서 쓴다. **공개 범위는 바꾸지 않는다.**
 - 보통 `f/pub/index.html`, `f/pub/app.js`, 바뀐 md만 올린다. `f/site/*.md` 를 `f/pub/` 으로 먼저 복사한다. 목록에 없는 파일은 그대로 남는다. 한 번에 256개, 파일당 32MB, 합계 64MB까지.
 - 아티팩트 도구가 없는 환경이면 `f/pub/` 파일과 바뀐 `assets/` 를 사용자에게 넘기고, 게시하지 못했다고 말한다.
