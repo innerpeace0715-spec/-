@@ -83,10 +83,14 @@ function fontReader(L, doc, dict) {
 
 /** 쪽 내용을 글자열로. 풀 수 없으면 null */
 function contentOf(L, doc, page) {
-  const { PDFArray, PDFRawStream, decodePDFRawStream } = L;
+  const { PDFArray } = L;
   const c = page.node.Contents(), streams = c instanceof PDFArray ? c.asArray().map((r) => doc.context.lookup(r)) : c ? [c] : [];
-  if (!streams.length) return "";
-  try { return streams.some((x) => !(x instanceof PDFRawStream)) ? null : streams.map((x) => latin(decodePDFRawStream(x).decode())).join("\n"); } catch { return null; }
+  const parts = streams.filter(Boolean).map((x) => streamText(L, x));
+  return parts.includes(null) ? null : parts.join("\n");
+}
+/** 묶음 하나의 내용(저장된 것과 이번에 덧그린 것 모두). 풀 수 없으면 null */
+function streamText(L, x) {
+  try { return latin(x instanceof L.PDFRawStream ? L.decodePDFRawStream(x).decode() : x.getUnencodedContents ? x.getUnencodedContents() : x.getContents()); } catch { return null; }
 }
 /** 자료 묶음에서 이름으로 찾기: entry(res, "XObject", "Im0") */
 function entry(L, res, kind, name) { const { PDFName: N, PDFDict } = L; const d = res?.lookup(N.of(kind)); return d instanceof PDFDict ? d.lookup(N.of(name)) : undefined; }
@@ -108,7 +112,7 @@ function eachImage(L, res, name, ctm, see, fn, depth = 0) {
   }
 }
 /** 그림 상태가 비치게 만드는가(정해져 있지 않으면 undefined) */
-function thin(L, res, name) { const { PDFName: N, PDFNumber } = L, v = entry(L, res, "ExtGState", name)?.lookup?.(N.of("ca")); return v instanceof PDFNumber ? v.asNumber() < 0.99 : undefined; }
+function thin(L, res, name, under = 0.99) { const { PDFName: N, PDFNumber } = L, v = entry(L, res, "ExtGState", name)?.lookup?.(N.of("ca")); return v instanceof PDFNumber ? v.asNumber() < under : undefined; }
 /** plantText가 심은(모양이 빈) 글꼴인가 */
 function isGhost(L, dict) {
   const { PDFName: N, PDFDict, PDFRawStream, PDFStream, decodePDFRawStream } = L;
@@ -141,36 +145,201 @@ function swap(L, page, kind, name, ref) {
   const { PDFName: N } = L, res = page.node.Resources().clone(), d = res.lookup(N.of(kind)).clone();
   d.set(N.of(name), ref); res.set(N.of(kind), d); page.node.set(N.of("Resources"), res);
 }
-/** 쪽이 부르는 그림·표시 묶음의 이름. prune에 넘긴다. */
-export function takenBy(L, doc, page) {
-  const { PDFName: N } = L, res = page.node.Resources(), s = contentOf(L, doc, page) ?? "", names = new Set();
-  for (const m of s.matchAll(/\/([^\s()<>[\]{}/%]+)\s*(?:Do|BDC)\b/g)) names.add(m[1]);
-  return { dicts: ["XObject", "Properties"].map((k) => res?.lookup(N.of(k))).filter((d) => d?.delete), names };
-}
-/** 여러 쪽이 함께 쓰는 자료 묶음에서, 비우거나 지운 쪽만 쓰던 그림을 뺀다(남겨 두면 파일에 원본 그림이 남는다). */
-export function prune(L, doc, taken) {
-  const { PDFName: N } = L, pages = doc.getPages();
-  for (const { dicts, names } of taken) for (const dict of dicts) {
-    const users = pages.filter((p) => ["XObject", "Properties"].some((k) => p.node.Resources()?.lookup(N.of(k)) === dict)).map((p) => contentOf(L, doc, p));
-    if (users.includes(null)) continue;
-    // 묶음(Form)이 제 자료 없이 쪽의 것을 빌려 쓰면 그 속의 이름도 쓰는 것으로 본다
-    for (const [, r] of dict.entries()) { const x = doc.context.lookup(r); if (String(x?.dict?.get(N.of("Subtype"))) === "/Form" && !x.dict.get(N.of("Resources"))) try { users.push(latin(L.decodePDFRawStream(x).decode())); } catch {} }
-    const all = users.join("\n"), used = new Set([...all.matchAll(/\/([^\s()<>[\]{}/%]+)/g)].map((m) => m[1]));
-    for (const n of names) if (!used.has(n)) for (const [k] of dict.entries()) if (String(k) === "/" + n) dict.delete(k);
+/**
+ * 쪽마다 실제로 쓰는 자료(그림·무늬·표시 묶음 등)만 남긴다. 여러 쪽이 자료 묶음 하나를 함께 쓰거나 쓰지도 않는 것을 적어 두면,
+ * 지우거나 고친 쪽의 그림이 다른 쪽에 매달려 파일에 남는다. 내용을 풀 수 없는 쪽은 그대로 둔다.
+ * @param tick 오래 걸릴 때 화면이 멈추지 않도록 가끔 부른다
+ */
+export async function slim(L, doc, tick) {
+  const { PDFName: N, PDFDict, PDFArray, PDFStream } = L, cx = doc.context, KINDS = ["XObject", "Pattern", "Properties", "ExtGState", "Shading"];
+  const plain = (n) => n.replace(/^\//, "").replace(/#([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  const words = new Map();   // 묶음 → 그 안에 나오는 이름들(풀 수 없으면 null)
+  const wordsIn = (t) => (t === null ? null : new Set([...t.matchAll(/\/([^\s()<>[\]{}/%]+)/g)].map((m) => plain(m[1]))));
+  const wordsOf = (x) => { if (!words.has(x)) words.set(x, wordsIn(streamText(L, x))); return words.get(x); };
+  const done = new Set();
+  /** 이름들이 자료 묶음 res에서 부르는 것 모두. 제 자료 없이 빌려 쓰는 묶음은 그 속의 이름까지 더한다. */
+  const reach = (res, names) => {
+    const all = new Set(names), todo = [...names];
+    while (todo.length) {
+      const n = todo.pop();
+      for (const kind of ["XObject", "Pattern", "Font"]) {
+        const x = entry(L, res, kind, n), d = x instanceof PDFStream ? x.dict : x instanceof PDFDict ? x : null;
+        if (!d || d.lookup(N.of("Resources"))) { if (x instanceof PDFStream) own(x); continue; }
+        const inner = x instanceof PDFStream ? [x] : (d.lookup(N.of("CharProcs"))?.entries?.() ?? []).map(([, r]) => cx.lookup(r)).filter((q) => q instanceof PDFStream);
+        for (const q of inner) { if (q instanceof PDFStream && q.dict.get(N.of("Subtype")) === N.of("Image")) continue; const w = wordsOf(q); if (!w) return null; for (const m of w) if (!all.has(m)) { all.add(m); todo.push(m); } }
+      }
+    }
+    return all;
+  };
+  const cut = (res, names) => {   // 쓰는 것만 담은 사본. 뺄 것이 없으면 원래 것
+    const all = names && reach(res, names); if (!all) return res;
+    let out = null;
+    for (const kind of KINDS) {
+      const d = res.lookup(N.of(kind)); if (!(d instanceof PDFDict)) continue;
+      const drop = d.entries().filter(([k]) => !all.has(plain(String(k)))); if (!drop.length) continue;
+      const c = d.clone(); drop.forEach(([k]) => c.delete(k)); (out ??= res.clone()).set(N.of(kind), c);
+    }
+    return out ?? res;
+  };
+  /** 제 자료를 가진 묶음(Form·무늬) */
+  const own = (x) => { if (done.has(x)) return; done.add(x); const r = x.dict.lookup(N.of("Resources")); if (r instanceof PDFDict) { const c = cut(r, wordsOf(x)); if (c !== r) x.dict.set(N.of("Resources"), c); } };
+  const looks = (d, n = 0) => { if (d instanceof PDFStream) own(d); else if (d instanceof PDFDict && n < 3) for (const [, v] of d.entries()) looks(cx.lookup(v), n + 1); };
+  const pages = doc.getPages();
+  for (const [i, p] of pages.entries()) {
+    if (i % 40 === 39) await tick?.();
+    const res = p.node.Resources(), t = contentOf(L, doc, p);
+    if (res instanceof PDFDict && t !== null) { const c = cut(res, wordsIn(t)); if (c !== res) p.node.set(N.of("Resources"), c); }
+    const an = p.node.lookup(N.of("Annots"));
+    if (an instanceof PDFArray) for (let k = 0; k < an.size(); k++) { const a = an.lookup(k); if (a instanceof PDFDict) looks(a.lookup(N.of("AP"))); }
   }
+}
+
+// ───────── 쪽 옮겨 담기 ─────────
+/** 원본 src의 쪽들(번호)을 out에 옮겨 담는다. 담지 않은 쪽은 링크나 메모가 가리켜도 들여오지 않고, 담은 쪽끼리의 링크는 이어진다. */
+export async function bringPages(L, out, src, nos) {
+  const { PDFName: N, PDFDict, PDFArray, PDFNull, PDFPage, PDFObjectCopier } = L, cx = out.context;
+  await src.flush();
+  const from = src.getPages(), copier = PDFObjectCopier.for(src.context, cx), refs = new Map(), made = [];
+  from.forEach((p) => copier.traversedObjects.set(p.ref, PDFNull));
+  for (const n of new Set(nos)) { const r = cx.nextRef(); refs.set(n, r); copier.traversedObjects.set(from[n].ref, r); }
+  const used = new Set();
+  for (const n of nos) { const node = copier.copy(from[n].node), ref = used.has(n) ? cx.nextRef() : refs.get(n); used.add(n); cx.assign(ref, node); made.push(PDFPage.of(node, ref, out)); }
+  // 꺼 둔 층(OCG)이 켜진 채로 보이지 않게 층 설정도 옮긴다
+  const oc = N.of("OCProperties"), had = src.catalog.lookup(oc);
+  if (had && !out.catalog.get(oc)) out.catalog.set(oc, copier.copy(had));
+  // 한 이름 아래 묶인 입력 칸: 담지 않은 쪽의 칸을 뺀다
+  const mine = new Set(); let names = null;
+  const each = (f) => { for (const p of made) { const an = p.node.lookup(N.of("Annots")); if (an instanceof PDFArray) for (let i = 0; i < an.size(); i++) { const a = an.lookup(i); if (a instanceof PDFDict) f(a, an.get(i)); } } };
+  each((a, r) => { mine.add(String(r)); for (let u = a.get(N.of("Parent")), n = 0; u && n < 40; n++) { mine.add(String(u)); u = cx.lookup(u)?.get?.(N.of("Parent")); } });
+  each((a) => {
+    for (let u = a.lookup(N.of("Parent")), n = 0; u instanceof PDFDict && n < 40; u = u.lookup(N.of("Parent")), n++) { const k = u.lookup(N.of("Kids")); if (k instanceof PDFArray) u.set(N.of("Kids"), cx.obj(k.asArray().filter((r) => mine.has(String(r))))); }
+    // 이름으로 적힌 목적지는 이름표가 따라오지 않으므로 쪽을 바로 가리키게 바꾼다
+    const at = a.lookup(N.of("A")), hold = a.get(N.of("Dest")) ? [a, "Dest"] : at instanceof PDFDict && String(at.get(N.of("S"))) === "/GoTo" ? [at, "D"] : null;
+    if (hold) { let d = hold[0].lookup(N.of(hold[1])); if (d && !(d instanceof PDFArray)) { names ??= destNames(L, src); d = names.get(d.decodeText?.() ?? String(d).slice(1)); if (d instanceof PDFDict) d = d.lookup(N.of("D")); if (d instanceof PDFArray) hold[0].set(N.of(hold[1]), copier.copy(d)); } }
+    const lost = (d) => d instanceof PDFArray && d.size() && d.get(0) === PDFNull;
+    if (lost(a.lookup(N.of("Dest")))) a.delete(N.of("Dest"));
+    const act = a.lookup(N.of("A")); if (act instanceof PDFDict && lost(act.lookup(N.of("D")))) a.delete(N.of("A"));
+    a.delete(N.of("StructParent"));
+  });
+  for (const p of made) for (const k of ["B", "StructParents"]) p.node.delete(N.of(k));
+  return made;
+}
+
+// ───────── 지운 쪽·고친 글의 자취 ─────────
+/** 지운 쪽에 딸린 것(메모·입력 칸·태그·책갈피)을 정리한다. 돌려주는 참조들은 sweep에 넘겨 파일에서 없앤다. */
+export function dropPages(L, doc, gone, kept) {
+  const { PDFName: N, PDFDict, PDFArray, PDFRef } = L, cx = doc.context, dead = new Set(gone.map((p) => String(p.ref))), refs = gone.map((p) => p.ref);
+  const notes = (p) => { const an = p.node.lookup(N.of("Annots")); return an instanceof PDFArray ? an.asArray().filter((r) => r instanceof PDFRef) : []; };
+  const live = new Set(kept.flatMap(notes).map(String));
+  for (const r of gone.flatMap(notes)) { if (live.has(String(r)) || dead.has(String(r))) continue; dead.add(String(r)); refs.push(r); const q = cx.lookup(r)?.get?.(N.of("Popup")); if (q instanceof PDFRef && !live.has(String(q))) { dead.add(String(q)); refs.push(q); } }
+  // 입력 칸 나무: 칸이 하나도 남지 않은 이름은 값과 함께 뺀다
+  const form = doc.catalog.lookup(N.of("AcroForm"));
+  const alive = (r, n = 0) => {
+    if (dead.has(String(r))) return false;
+    const d = cx.lookup(r), k = d instanceof PDFDict && d.lookup(N.of("Kids")); if (!(k instanceof PDFArray) || n > 40) return true;
+    const rest = k.asArray().filter((q) => alive(q, n + 1)); if (rest.length === k.size()) return true;
+    if (!rest.length) { if (r instanceof PDFRef) { dead.add(String(r)); refs.push(r); } return false; }
+    d.set(N.of("Kids"), cx.obj(rest)); return true;
+  };
+  if (form instanceof PDFDict) for (const key of ["Fields", "CO"]) { const l = form.lookup(N.of(key)); if (l instanceof PDFArray) form.set(N.of(key), cx.obj(l.asArray().filter((r) => alive(r)))); }
+  // 태그는 지운 쪽의 글을 담고 있으므로 통째로 뺀다. 책갈피가 태그를 가리키는 것도 끊는다.
+  const cat = doc.catalog, root = cat.get(N.of("StructTreeRoot")); if (root instanceof PDFRef) refs.push(root);
+  cat.delete(N.of("StructTreeRoot")); cat.delete(N.of("MarkInfo"));
+  const names = destNames(L, doc);
+  const lost = (d) => { const to = target(L, d, names); return !!to && dead.has(String(to)); };
+  const prune = (up) => {   // 지운 쪽만 가리키는 책갈피를 뺀다. 돌려주는 값: 펼쳐 보이는 책갈피 수
+    const keep = [], seen = new Set(); let shown = 0;
+    for (let r = up.get(N.of("First")); r && !seen.has(String(r)); ) {
+      seen.add(String(r)); const d = cx.lookup(r); if (!(d instanceof PDFDict)) break;
+      const next = d.get(N.of("Next")), open = d.lookup(N.of("Count"))?.asNumber?.() > 0;
+      d.delete(N.of("SE"));
+      const under = prune(d), off = lost(d);
+      if (off) { d.delete(N.of("Dest")); d.delete(N.of("A")); }
+      if (!off || d.get(N.of("First"))) { keep.push([r, d]); shown += 1 + (open ? under : 0); if (under) d.set(N.of("Count"), cx.obj(open ? under : -under)); else d.delete(N.of("Count")); }
+      r = next;
+    }
+    keep.forEach(([, d], i) => { for (const [k, q] of [["Prev", keep[i - 1]], ["Next", keep[i + 1]]]) q ? d.set(N.of(k), q[0]) : d.delete(N.of(k)); });
+    for (const [k, q] of [["First", keep[0]], ["Last", keep.at(-1)]]) q ? up.set(N.of(k), q[0]) : up.delete(N.of(k));
+    return shown;
+  };
+  const ol = cat.lookup(N.of("Outlines")); if (ol instanceof PDFDict && ol.get(N.of("First"))) { const n = prune(ol); if (n) ol.set(N.of("Count"), cx.obj(n)); else cat.delete(N.of("Outlines")); }
+  return refs;
+}
+/** 이름으로 적힌 목적지 표: 이름 → 목적지 */
+function destNames(L, doc) {
+  const { PDFName: N, PDFDict, PDFArray } = L, out = new Map(), str = (x) => x?.decodeText?.() ?? String(x);
+  const old = doc.catalog.lookup(N.of("Dests")); if (old instanceof PDFDict) for (const [k, v] of old.entries()) out.set(k.decodeText?.() ?? String(k).slice(1), doc.context.lookup(v));
+  const go = (d, n) => { if (!(d instanceof PDFDict) || n > 30) return; const l = d.lookup(N.of("Names")), k = d.lookup(N.of("Kids")); if (l instanceof PDFArray) for (let i = 0; i + 1 < l.size(); i += 2) out.set(str(l.lookup(i)), l.lookup(i + 1)); if (k instanceof PDFArray) for (let i = 0; i < k.size(); i++) go(k.lookup(i), n + 1); };
+  const nm = doc.catalog.lookup(N.of("Names")); if (nm instanceof PDFDict) go(nm.lookup(N.of("Dests")), 0);
+  return out;
+}
+/** 책갈피·링크 하나가 가리키는 쪽의 참조 */
+function target(L, d, names) {
+  const { PDFName: N, PDFDict, PDFArray } = L, act = d.lookup(N.of("A"));
+  let to = d.lookup(N.of("Dest")) ?? (act instanceof PDFDict && String(act.get(N.of("S"))) === "/GoTo" ? act.lookup(N.of("D")) : null);
+  if (to && !(to instanceof PDFArray)) to = names.get(to.decodeText?.() ?? String(to).replace(/^\//, ""));
+  if (to instanceof PDFDict) to = to.lookup(N.of("D"));
+  return to instanceof PDFArray ? to.get(0) : null;
+}
+const squash = (t) => (t ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+/** 고치기 전 글이 섞여 있는지 보는 자. edits: [{ was, now }]. 새 글에도 있는 토막은 세지 않는다. */
+export function traces(edits) {
+  const K = 6, bits = new Set(), short = [];
+  for (const e of edits) {
+    const was = squash(e.was), now = squash(e.now);
+    if (was.length < K) { if (was.length > 2 && !now.includes(was)) short.push(was); continue; }
+    for (let i = 0; i + K <= was.length; i++) { const b = was.slice(i, i + K); if (!now.includes(b)) bits.add(b); }
+  }
+  return (t) => { const c = squash(t); if (short.some((q) => c.includes(q))) return true; for (let i = 0; i + K <= c.length; i++) if (bits.has(c.slice(i, i + K))) return true; return false; };
+}
+/**
+ * 고친 줄의 옛 글을 옮겨 적은 메모(형광펜에 딸린 글 따위)에서 그 글을 지운다. 칠한 자리와 그림은 남긴다.
+ * @returns { n: 글을 지운 메모 수, refs: 통째로 뺀 메모(글 자체가 보이는 글상자) }
+ */
+export function scrubNotes(L, doc, page, had) {
+  const { PDFName: N, PDFDict, PDFArray, PDFRef } = L, cx = doc.context, an = page.node.lookup(N.of("Annots")), refs = []; let n = 0;
+  if (!(an instanceof PDFArray)) return { n, refs };
+  const read = (x) => (x?.decodeText ? x.decodeText() : x?.dict ? new TextDecoder().decode(bytesOf(streamText(L, x) ?? "")).replace(/<[^>]*>/g, "") : "");
+  const keep = [];
+  for (const r of an.asArray()) {
+    const a = cx.lookup(r), sub = a instanceof PDFDict ? String(a.get(N.of("Subtype"))) : "";
+    if (!sub || sub === "/Widget") { keep.push(r); continue; }
+    let hit = false;
+    for (const d of [a, a.lookup(N.of("Popup"))]) if (d instanceof PDFDict) for (const k of ["Contents", "RC", "Subj", "OverlayText"]) if (had(read(d.lookup(N.of(k))).replace(/<[^>]*>/g, ""))) { d.delete(N.of(k)); hit = true; }
+    if (hit) n++;
+    if (hit && sub === "/FreeText") { if (r instanceof PDFRef) refs.push(r); } else keep.push(r);
+  }
+  if (keep.length !== an.size()) page.node.set(N.of("Annots"), cx.obj(keep));
+  return { n, refs };
+}
+/** 문서 정보와 책갈피에 옮겨 적힌 옛 글. 책갈피 이름이 고친 줄과 같으면 새 글로 바꾼다. 돌려주는 값: 옛 글이 남은 책갈피 수 */
+export function scrubDoc(L, doc, edits, had) {
+  const { PDFName: N, PDFDict, PDFStream, PDFHexString } = L, cx = doc.context, info = cx.lookup(cx.trailerInfo.Info), cat = doc.catalog;
+  if (info instanceof PDFDict) for (const [k, v] of info.entries()) if (had(cx.lookup(v)?.decodeText?.() ?? "")) info.delete(k);
+  const xmp = cat.lookup(N.of("Metadata"));
+  if (xmp instanceof PDFStream) { const t = streamText(L, xmp); if (t === null || had(new TextDecoder().decode(bytesOf(t)).replace(/<[^>]*>/g, "\n"))) cat.delete(N.of("Metadata")); }
+  let rest = 0; const seen = new Set(), todo = [cat.lookup(N.of("Outlines"))];
+  while (todo.length) {
+    const d = todo.pop(); if (!(d instanceof PDFDict) || seen.has(d)) continue; seen.add(d);
+    todo.push(d.lookup(N.of("First")), d.lookup(N.of("Next")));
+    const t = d.lookup(N.of("Title"))?.decodeText?.(); if (!t || !had(t)) continue;
+    const e = edits.find((q) => squash(q.was) === squash(t) && q.now.trim());
+    if (e) d.set(N.of("Title"), PDFHexString.fromText(e.now.replace(/\s+/g, " ").trim())); else rest++;
+  }
+  return rest;
 }
 
 /**
  * 쪽에서 상자(PDF 좌표 [x0,y0,x1,y1])들 안에 든 글자를 뺀다. 뒤따르는 글자의 자리는 그대로 둔다.
  * @returns { n: 뺀 글자 수(뺄 수 없으면 0), hidden: 뺀 글자가 보이지 않는 글자였는가(스캔한 그림 위의 글자 층이라, 보이는 글은 그림 속에 남는다) }
  */
-export function stripText(L, doc, page, boxes) {
+export function stripText(L, doc, page, boxes, had) {
   const { PDFName: N, PDFDict } = L;
   const s = contentOf(L, doc, page), res = page.node.Resources();
   if (!s) return { n: 0, hidden: false };
   const fonts = page.node.Resources()?.lookup(N.of("Font")), cache = new Map();
   const font = (n) => { if (!cache.has(n)) { let r = null; try { const d = fonts instanceof PDFDict && fonts.lookup(N.of(n)); if (d) { r = fontReader(L, doc, d); if (r && isGhost(L, d)) r.ghost = true; } } catch {} cache.set(n, r); } return cache.get(n); };
-  const g0 = { ctm: [1, 0, 0, 1, 0, 0], font: null, size: 0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, tr: 0, see: false };
+  const g0 = { ctm: [1, 0, 0, 1, 0, 0], font: null, size: 0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, tr: 0, see: false, clear: false };
   let g = { ...g0 }, tm = [1, 0, 0, 1, 0, 0], lm = tm, n = 0;
   const stack = [], marks = [], cuts = [];   // cuts: [시작, 끝, 새 글]
   let hidden = false;
@@ -189,7 +358,7 @@ export function stripText(L, doc, page, boxes) {
         const m = mul(tm, g.ctm), ux = (w * g.size * g.th) / 2, uy = g.rise + g.size * 0.32;
         const px = m[0] * ux + m[2] * uy + m[4], py = m[1] * ux + m[3] * uy + m[5];
         if (boxes.some((b) => px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3])) {
-          hit++; if (read.ghost) ghost = true; else if (g.tr === 3 || g.tr === 7) hidden = true; if (keep) { out.push(hex(keep)); keep = ""; }
+          hit++; if (read.ghost) ghost = true; else if (g.tr === 3 || g.tr === 7 || g.clear) hidden = true; if (keep) { out.push(hex(keep)); keep = ""; }
           if (g.size) out.push(f((-adv / g.size) * 1000));
         } else keep += raw;
         tm = mul([1, 0, 0, 1, adv * g.th, 0], tm);
@@ -202,14 +371,16 @@ export function stripText(L, doc, page, boxes) {
   };
   const hex = (v) => "<" + [...v].map((k) => k.charCodeAt(0).toString(16).padStart(2, "0")).join("") + ">";
   const line = (x, y) => { lm = mul([1, 0, 0, 1, x, y], lm); tm = lm; };
+  const tags = [];   // 글자를 감싸지 않은 묶음과 표식: 옛 글이 적혀 있으면 끝에서 지운다
   for (const { op, args, from, to } of ops(s)) {
     const v = args.map((a) => a.v); let r = null;
+    if ((op === "BDC" || op === "DP") && args[1]) tags.push(args[1]);
     if (op === "q") stack.push({ ...g }); else if (op === "Q") g = stack.pop() ?? { ...g0 };
     else if (op === "cm") g.ctm = mul(v, g.ctm);
     else if (op === "BT") tm = lm = [1, 0, 0, 1, 0, 0];
     else if (op === "Tf") { g.font = font(v[0]); g.size = v[1]; }
     else if (op === "Tc") g.tc = v[0]; else if (op === "Tw") g.tw = v[0]; else if (op === "Tz") g.th = v[0] / 100; else if (op === "TL") g.tl = v[0]; else if (op === "Ts") g.rise = v[0]; else if (op === "Tr") g.tr = v[0];
-    else if (op === "gs") g.see = thin(L, res, v[0]) ?? g.see;
+    else if (op === "gs") { g.see = thin(L, res, v[0]) ?? g.see; g.clear = thin(L, res, v[0], 0.02) ?? g.clear; }
     else if (op === "Do") eachImage(L, res, v[0], g.ctm, g.see, (q) => { if (hits(q.m, boxes)) { under.push(q); if (n && !ghost && !q.see) hidden = true; } });   // 글자 위에 그림을 덮은 스캔 문서
     else if (op === "Tm") tm = lm = v.slice(0, 6); else if (op === "Td") line(v[0], v[1]); else if (op === "TD") { g.tl = -v[1]; line(v[0], v[1]); } else if (op === "T*") line(0, -g.tl);
     else if (op === "Tj") r = show(args); else if (op === "TJ") r = show(args[0]?.v ?? []);
@@ -219,22 +390,26 @@ export function stripText(L, doc, page, boxes) {
     if (r) cuts.push([from, to, r]);
   }
   if (!n) return { n: 0, hidden: false };
+  const SAID = ["ActualText", "Alt", "E"], say = (b) => L.PDFHexString.of(hex(b).slice(1, -1)).decodeText();
+  for (const k of had ? tags : []) {
+    if (k.t === "name") { const d = entry(L, res, "Properties", k.v); if (d instanceof PDFDict) for (const q of SAID) if (had(d.lookup(N.of(q))?.decodeText?.() ?? "")) d.delete(N.of(q)); }
+    else if (k.t === "dict" && !k.cut) { let old = false; for (const { args: a } of ops(k.v.slice(2, -2) + " X")) a.forEach((x, i) => { if (x.t === "name" && SAID.includes(x.v) && a[i + 1]?.t === "str" && had(say(a[i + 1].v))) old = true; }); if (old) cuts.push([k.a, k.a + k.v.length, "<<>>"]); }
+  }
   let out = "", at = 0;
   for (const [a, b, t] of cuts.sort((x, y) => x[0] - y[0])) { out += s.slice(at, a) + t; at = b; }
   page.node.set(N.of("Contents"), doc.context.register(doc.context.flateStream(bytesOf(out + s.slice(at)))));
   // 이 앱이 심은 글자를 뺐다: 보이는 글은 그 아래 그림에 있다. 덧그림이면 그 자리를 지우고, 쪽 그림이면 새로 만들게 한다.
-  const taken = [];
   if (ghost) {
     let ink = false;
     for (const q of under) if (q.x.dict.get(N.of("SMask"))) {
       const w = q.top ? wipe(L, doc, q, boxes) : null;
       if (!w) { hidden = true; continue; }
-      ink ||= w.ink; taken.push({ dicts: [page.node.Resources().lookup(N.of("XObject"))], names: new Set([q.name]) }); swap(L, page, "XObject", q.name, w.ref);
+      ink ||= w.ink; swap(L, page, "XObject", q.name, w.ref);
     }
     if (!ink && under.some((q) => !q.see)) hidden = true;
   }
   forget(L, doc, page);
-  return { n, hidden, taken };
+  return { n, hidden };
 }
 /** 쪽에 딸린 사본(작은 그림, 태그에 따로 적힌 글)에 옛 글이 남지 않게 한다. */
 function forget(L, doc, page) {
@@ -250,54 +425,15 @@ function forget(L, doc, page) {
     for (let u = x.lookup(N.of("P")), n = 0; u instanceof PDFDict && n < 60; u = u.lookup(N.of("P")), n++) { const v = u.get(pg); if (v) return String(v) === me; }
     return true;
   };
-  for (const [, x] of doc.context.enumerateIndirectObjects()) if (x instanceof PDFDict && x.get(N.of("S")) && x.get(N.of("P")) && ["ActualText", "Alt", "E"].some((k) => x.get(N.of(k))) && mine(x)) for (const k of ["ActualText", "Alt", "E"]) x.delete(N.of(k));
+  for (const [, x] of doc.context.enumerateIndirectObjects()) if (x instanceof PDFDict && x.get(N.of("S")) && x.get(N.of("P")) && ["ActualText", "Alt", "E", "T"].some((k) => x.get(N.of(k))) && mine(x)) for (const k of ["ActualText", "Alt", "E", "T"]) x.delete(N.of(k));
 }
-/** 쪽의 원래 내용(글·그림)을 모두 버리고 빈 쪽으로 만든다. 새 그림을 넣기 전에 부른다. 링크·메모·입력 칸은 남기되, 고친 자리에 걸친 메모는 옛 글을 담고 있을 수 있어 뺀다. */
-export function emptyPage(L, doc, page, boxes = []) {
-  const { PDFName: N, PDFDict, PDFArray, PDFNumber } = L, cx = doc.context;
+/** 쪽의 원래 내용(글·그림)을 모두 버리고 빈 쪽으로 만든다. 새 그림을 넣기 전에 부른다. 링크·메모·입력 칸은 남는다(옛 글을 옮겨 적은 메모는 scrubNotes가 다룬다). */
+export function emptyPage(L, doc, page) {
+  const { PDFName: N } = L, cx = doc.context;
   page.node.set(N.of("Contents"), cx.register(cx.stream("")));
   page.node.set(N.of("Resources"), cx.obj({}));
-  const an = page.node.lookup(N.of("Annots"));
-  if (an instanceof PDFArray) page.node.set(N.of("Annots"), cx.obj(an.asArray().filter((r) => {
-    const a = cx.lookup(r); if (!(a instanceof PDFDict)) return false;
-    if (["/Link", "/Widget"].includes(String(a.get(N.of("Subtype"))))) return true;
-    const q = a.lookup(N.of("Rect")), v = q instanceof PDFArray ? q.asArray().map((n) => { n = cx.lookup(n); return n instanceof PDFNumber ? n.asNumber() : 0; }) : null;
-    return !v || !boxes.some((b) => Math.min(v[0], v[2]) < b[2] && Math.max(v[0], v[2]) > b[0] && Math.min(v[1], v[3]) < b[3] && Math.max(v[1], v[3]) > b[1]);
-  })));
   for (const k of ["Group", "B", "AA"]) page.node.delete(N.of(k));
   forget(L, doc, page);
-}
-/**
- * 몇 쪽만 옮겨 담은 문서에서, 담지 않은 쪽을 가리키는 것을 모두 끊는다.
- * 링크의 목적지뿐 아니라 메모·입력 칸이 제 쪽을 가리키는 /P로도 고치기 전 쪽이 사본으로 딸려 들어온다.
- */
-export function cutLinks(L, doc, pages) {
-  const { PDFName: N, PDFDict, PDFArray, PDFRef, PDFStream, PDFNull } = L, cx = doc.context, have = new Set(pages.map((p) => String(p.ref)));
-  const away = (r) => { if (!(r instanceof PDFRef) || have.has(String(r))) return false; const d = cx.lookup(r); return d instanceof PDFDict && String(d.get(N.of("Type"))) === "/Page"; };
-  // 담은 쪽끼리의 링크도 사본을 가리킨다: 내용이 같은 객체인 쪽이 하나뿐이면 그 쪽으로 잇는다
-  const key = (d) => { const c = d.get(N.of("Contents")); return c ? String(c) : ""; }, twins = new Map();
-  for (const p of pages) { const k = key(p.node); if (k) twins.set(k, twins.has(k) ? null : p.ref); }
-  const twin = (r) => twins.get(key(cx.lookup(r))) ?? null;
-  const seen = new Set();
-  for (const p of pages) {
-    const todo = [p.node];
-    while (todo.length) {
-      let x = todo.pop(); if (x instanceof PDFRef) x = cx.lookup(x);
-      if (x instanceof PDFStream) x = x.dict;
-      if (!x || seen.has(x)) continue;
-      seen.add(x);
-      if (x instanceof PDFArray) { for (let i = 0; i < x.size(); i++) { const v = x.get(i); if (away(v)) x.set(i, twin(v) ?? PDFNull); else todo.push(v); } continue; }
-      if (!(x instanceof PDFDict)) continue;
-      for (const [k, v] of x.entries()) {
-        if (x === p.node && String(k) === "/Parent") continue;   // 쪽 나무
-        const d = v instanceof PDFRef ? cx.lookup(v) : v;
-        if (away(v)) { const t = String(k) === "/P" ? p.ref : twin(v); if (t) x.set(k, t); else x.delete(k); }
-        else if (d instanceof PDFArray && d.size() && away(d.get(0)) && !twin(d.get(0)) && /^\/(Dest|D)$/.test(String(k))) x.delete(k);
-        else todo.push(v);
-      }
-    }
-    p.node.delete(N.of("B"));
-  }
 }
 
 /**

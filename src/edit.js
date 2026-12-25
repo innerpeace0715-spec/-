@@ -18,8 +18,31 @@ export async function openDoc(bytes, ext) {
 }
 
 // ───────── 바뀐 글자 찾기 ─────────
-/** 두 낱글자 목록을 견줘 [["keep", 원래 자리], ["del", 원래 자리], ["ins", 글자]] 차례로 돌려준다. */
+/**
+ * 두 낱글자 목록을 견줘 [["keep", 원래 자리], ["del", 원래 자리], ["ins", 글자]] 차례로 돌려준다.
+ * 그림·수식 같은 덩어리는 옮길 수 없으므로 먼저 서로 맞춰 못을 박고, 그 사이의 글자만 견준다(글이 덩어리 반대편에 남지 않게).
+ */
 export function diff(a, b) {
+  const at = new Map(); a.forEach((t, i) => { if (t.startsWith("\uE000obj")) at.set(t, i); });
+  if (!at.size) return plainDiff(a, b);
+  const out = []; let i = 0, j = 0;
+  const upto = (x, y) => { for (const [op, v] of plainDiff(a.slice(i, x), b.slice(j, y))) out.push([op, op === "ins" ? v : v + i]); };
+  for (const y of inOrder(b, at)) { const x = at.get(b[y]); upto(x, y); out.push(["keep", x]); i = x + 1; j = y + 1; }
+  upto(a.length, b.length);
+  return out;
+}
+/** b에 남은 덩어리 가운데 원래 차례를 지키는 가장 긴 무리(b에서의 자리) */
+function inOrder(b, at) {
+  const tail = [], prev = new Map();   // tail[k]: 길이 k+1인 무리의 끝 자리
+  b.forEach((t, y) => {
+    const x = at.get(t); if (x === undefined) return;
+    let lo = 0, hi = tail.length; while (lo < hi) { const m = (lo + hi) >> 1; if (at.get(b[tail[m]]) < x) lo = m + 1; else hi = m; }
+    prev.set(y, lo ? tail[lo - 1] : -1); tail[lo] = y;
+  });
+  const out = []; for (let y = tail.length ? tail.at(-1) : -1; y >= 0; y = prev.get(y)) out.push(y);
+  return out.reverse();
+}
+function plainDiff(a, b) {
   let s = 0, e = 0;
   while (s < a.length && s < b.length && a[s] === b[s]) s++;
   while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
@@ -178,8 +201,6 @@ function writeXml(x, src) {
  * 문단 하나의 글자를 새 내용으로 바꾼다. parts는 문단을 차례로 훑은 조각들: { t: 글자, set(글자) }, { ch: "\t"나 "\n", el }(탭·줄바꿈 표시), { o: 번호, el }(그림 등).
  * 남은 글자는 원래 조각(서식)에 그대로 두고, 새 글자는 바로 앞 글자의 서식을 따른다.
  */
-let left = 0;   // 화면에서 지웠지만 문서에는 남긴 그림·수식·각주의 수(저장할 때 알려 준다)
-const leftNote = () => (left ? "지운 그림·수식·각주 등은 저장한 파일에 그대로 남아 있습니다. 글자만 고칠 수 있습니다." : undefined);
 function applyPara(fmt, p, parts, tokens) {
   const own = [], a = [];   // own: 낱글자 → 조각 번호
   const word = (q) => q.t !== undefined;
@@ -190,7 +211,7 @@ function applyPara(fmt, p, parts, tokens) {
   for (const [op, v] of diff(a, tokens)) {
     if (op !== "ins") {
       const i = own[v]; last = i;
-      if (!word(parts[i])) { if (op === "del") { if (parts[i].ch) dead.add(i); else left++; } }   // 그림 등은 지우지 않는다
+      if (!word(parts[i])) { if (op === "del" && parts[i].ch) dead.add(i); }   // 그림 등은 지우지 않는다
       else if (op === "keep") text[i] += a[v];
       continue;
     }
@@ -250,7 +271,7 @@ async function xmlDoc(bytes, F) {
     html: `<div class="sheet">${html}</div>`,
     start(d) { begin(d, first, group); },
     async save(d) {
-      const { now, join } = changes(d, first), out = new Map(); left = 0;
+      const { now, join } = changes(d, first), out = new Map(), note = leftNote(now, first);
       for (const part of parts) {
         const x = parseXml(part.src), list = [];
         F.walk(x, (p) => list.push(p));
@@ -269,11 +290,18 @@ async function xmlDoc(bytes, F) {
         if (touched) out.set(part.name, writeXml(x, part.src));
       }
       if (out.size && zip.has("Preview/PrvText.txt")) out.set("Preview/PrvText.txt", utf8(summary(d)));
-      return { bytes: await zip.build(out), note: leftNote() };
+      return { bytes: await zip.build(out), note };
     },
   };
 }
-function begin(d, first, group) { for (const n of d.querySelectorAll(".ed")) { first.set(+n.dataset.e, readPara(n)); n.dataset.g = group[+n.dataset.e]; } wireParagraphs(d); }
+/** 화면에 보이는 그림·수식·각주 등을 지우거나 차례를 바꿨으면 알려 준다(문서에는 그대로 남는다). 보이지 않는 표시(구역 정의·책갈피)는 세지 않는다. */
+function leftNote(now, first) {
+  for (const [id, t] of now) {
+    const was = first.get(id).filter((x) => first.seen.has(id + x)), still = new Set(t), kept = t.filter((x) => first.seen.has(id + x));
+    if (was.some((x) => !still.has(x)) || !same([...new Set(kept)], was.filter((x) => still.has(x)))) return "그림·수식·각주 등은 지우거나 옮길 수 없어 원래 자리에 그대로 남겼습니다. 글자만 고칠 수 있습니다.";
+  }
+}
+function begin(d, first, group) { first.seen = new Set(); for (const n of d.querySelectorAll(".ed")) { for (const c of n.querySelectorAll("[data-o]:not(.ohg)")) if (c.textContent || c.querySelector("img")) first.seen.add(n.dataset.e + OBJ(c.dataset.o)); first.set(+n.dataset.e, readPara(n)); n.dataset.g = group[+n.dataset.e]; } wireParagraphs(d); }
 /** 바뀐 문단들. now: 번호 → 새 내용, join: 없어진 문단 → 이어 붙인 앞 문단 */
 function changes(d, first) {
   const now = new Map(), join = new Map(), cur = new Map();
@@ -601,7 +629,8 @@ const HWPX = {
     for (const r of kids(p, "run")) for (const c of r.children) {
       const k = L(c);
       if (k === "t") text(c, r);
-      else if (k !== "secPr" && k !== "ctrl") out.push({ o: o++, el: c, k, r });
+      else if (k === "ctrl") { const w = L(c.firstElementChild ?? c); if (w === "footNote" || w === "endNote") out.push({ o: o++, el: c, k: w, r }); }
+      else if (k !== "secPr") out.push({ o: o++, el: c, k, r });
     }
     return out;
   },
@@ -644,7 +673,7 @@ const HWPX = {
         if (q.o === undefined) return span(q.t ?? q.ch, ctx.ch.get(at(q.r, "charPrIDRef")) ?? {});
         if (q.k === "pic") { const im = [...q.el.getElementsByTagName("*")].find((n) => L(n) === "img"), src = im && ctx.pics.get(at(im, "binaryItemIDRef")), sz = kid(q.el, "sz") ?? kid(q.el, "curSz"); return src ? glyph(q.o, `<img src="${src}" style="width:${Math.min(740, Math.round((+at(sz, "width") || 30000) / 75))}px" alt="">`) : chip(q.o, "그림"); }
         if (q.k === "equation") return chip(q.o, "수식 " + (kid(q.el, "script")?.textContent ?? "").slice(0, 50));
-        return chip(q.o, { tbl: "표", rect: "글상자", line: "선", container: "묶음", ole: "개체" }[q.k] ?? "개체");
+        return chip(q.o, { tbl: "표", rect: "글상자", line: "선", container: "묶음", ole: "개체", footNote: "각주", endNote: "미주" }[q.k] ?? "개체");
       }).join("");
       for (const r of kids(p, "run")) ob.push(block(r));
       return para(id, inner, st) + ob.join("");
@@ -874,7 +903,7 @@ async function hwpDoc(bytes) {
     kind: "paper", css: PAPER_CSS, hint: HINT + " 표와 그림은 그대로 둡니다.", html: `<div class="sheet">${html}</div>`,
     start(d) { const group = []; secs.forEach((sec, i) => sec.paras.forEach((q) => (group[q.id] = i + "/" + q.box))); begin(d, first, group); },
     async save(d) {
-      const { now, join } = changes(d, first), out = new Map(); left = 0;
+      const { now, join } = changes(d, first), out = new Map(), note = leftNote(now, first);
       for (const sec of secs) {
         if (!sec.paras.some((x) => now.has(x.id) || join.has(x.id))) continue;
         const rs = sec.rs.map((r) => ({ ...r })), swap = new Map();   // 문단 머리 자리 → 새 기록 묶음들(문단을 나눴으면 여럿)
@@ -913,7 +942,7 @@ async function hwpDoc(bytes) {
       }
       if (!out.size) return { bytes: bytes.slice() };
       if (cfb.has("PrvText")) { const t = summary(d), b = new Uint8Array(t.length * 2); for (let i = 0; i < t.length; i++) view(b).setUint16(i * 2, t.charCodeAt(i), true); out.set("PrvText", b); }
-      return { bytes: cfb.build(out), note: leftNote() };
+      return { bytes: cfb.build(out), note };
     },
   };
 
@@ -936,7 +965,6 @@ async function hwpDoc(bytes) {
         seq.push({ w: [...v].flatMap((c) => Array.from({ length: c.length }, (_, i) => c.charCodeAt(i))), shape: cur }); continue;
       }
       const u = us[v]; cur = u.s;
-      if (op === "del" && u.o !== undefined && !u.raw) left++;
       if (op === "del" && (u.o === undefined || u.raw)) continue;   // 표·그림 등은 지우지 않는다
       seq.push({ w: Array.from({ length: u.w }, (_, i) => u.src.getUint16((u.at + i) * 2, true)), shape: u.s, code: u.code, c: u.c, at: u.at, q: u.q });
     }

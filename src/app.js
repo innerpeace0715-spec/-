@@ -3,7 +3,7 @@ import * as pdfjs from "./vendor/pdf.min.js";
 import { readZip, looksHevc, recentHandles, rememberHandle, forgetHandle, fileFromHandle, saveBlob } from "./web.js";
 import { installDrag, toLines } from "./drag.js";
 import { installMemo } from "./memo.js";
-import { toHtml, sanitize, FRAME_CSS, OFFICE_EXT, HTML_EXT, TEXT_EXT, kindName, looksText, lib as loadLib } from "./docs.js";
+import { toHtml, sanitize, FRAME_CSS, OFFICE_EXT, HTML_EXT, TEXT_EXT, kindName, looksText, readBook, lib as loadLib } from "./docs.js";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.js", import.meta.url).href;
 const VENDOR = new URL("./vendor/", import.meta.url).href;
@@ -1407,9 +1407,11 @@ async function renderPage(p) {
 }
 
 /** 글자를 끌어 고를 수 있게 투명한 글자 층을 쪽 위에 얹는다. */
+/** 글자 층의 배율: PDF 글자 층은 쪽의 사용자 단위(UserUnit)를 셈에 넣지 않으므로 곱해 준다. */
+const layerScale = (p) => scale() * (p.ocr ? 1 : p.pdfPage?.userUnit || 1);
 async function buildTextLayer(p) {
   const div = el("div", { className: "textLayer" });
-  div.style.setProperty("--scale-factor", scale());
+  div.style.setProperty("--scale-factor", layerScale(p));
   p.tl = div;
   p.el.insertBefore(div, p.ov);
   try {
@@ -1427,7 +1429,7 @@ async function buildTextLayer(p) {
       }
     } else {
       await ensurePage(p);
-      await new pdfjs.TextLayer({ textContentSource: await p.pdfPage.getTextContent(), container: div, viewport: p.vp }).render();
+      await new pdfjs.TextLayer({ textContentSource: await p.pdfPage.getTextContent(), container: div, viewport: p.pdfPage.userUnit > 1 ? new p.vp.constructor({ viewBox: p.pdfPage.view, userUnit: 1, scale: 1, rotation: p.vp.rotation }) : p.vp }).render();
     }
     dragger.arrange(p);
   } catch {}
@@ -1504,7 +1506,7 @@ function applyLayout() {
   for (const p of S.pages) {
     p.el.style.width = p.w * s + "px";
     p.el.style.height = p.h * s + "px";
-    p.tl?.style.setProperty("--scale-factor", s);
+    p.tl?.style.setProperty("--scale-factor", layerScale(p));
   }
   $("btnZoom").textContent = Math.round(S.zoom * 100) + "%";
   clearTimeout(applyLayout.t);
@@ -2297,7 +2299,11 @@ function frameMenu(e) {
   if (PEEK || !text) return;
   const r = frame.getBoundingClientRect(), k = (a) => (S.akeys[a] ? comboName(S.akeys[a]) : "");
   closePopups("down");
-  openMenu([["메모장에 담기", k("memoAdd"), () => memo.add()], ["글자 복사", "Ctrl + C", () => { frame.contentDocument.execCommand("copy"); toast("복사됨", 1200); }]], { x: r.left + e.clientX, y: r.top + e.clientY });
+  openMenu([["메모장에 담기", k("memoAdd"), () => memo.add()], ["글자 복사", "Ctrl + C", async () => {
+    frame.contentWindow.focus();   // 틀에 초점이 없으면 복사 명령이 먹지 않는다
+    const ok = frame.contentDocument.execCommand("copy") || (await navigator.clipboard.writeText(text).then(() => true, () => false));
+    toast(ok ? "복사됨" : "복사할 수 없습니다. Ctrl+C를 눌러 보세요.", ok ? 1200 : 3000);
+  }]], { x: r.left + e.clientX, y: r.top + e.clientY });
 }
 /** 메모장에 담을 글: 서클 투 서치 결과, 쪽에서 고른 글, 틀 안에서 고른 글 */
 function pickedText() {
@@ -2488,12 +2494,12 @@ async function modernize(ext) {
   }
   if (to === "xlsx" && ext !== "ods") {   // ods는 수식 꼴이 달라 이 방법으로는 표가 어긋난다   // Office가 없어도 표는 값·수식을 살려 바꿀 수 있다
     await loadLib("vendor/xlsx.min.js");
-    const wb = window.XLSX.read(await sourceBytes(), { type: "array", cellNF: true, cellStyles: true });
+    const wb = readBook(await sourceBytes(), { type: "array", cellNF: true, cellStyles: true });
     for (const ws of Object.values(wb.Sheets)) {
       for (const c of ws["!cols"] ?? []) if (c && !c.level) delete c.level;
       for (const c of Object.values(ws)) for (const n of c?.c ?? []) if (typeof n?.t === "string") n.t = n.t.replace(/[\0-\x08\x0b\x0c\x0e-\x1f]/g, "");
     }
-    return { bytes: new Uint8Array(window.XLSX.write(wb, { type: "array", bookType: "xlsx", cellStyles: true, compression: true })), ext: to, note: `${ext}를 xlsx로 바꿔 열었습니다. 값과 수식은 그대로지만 글꼴·색·테두리·차트는 빠집니다.` };
+    return { bytes: new Uint8Array(window.XLSX.write(wb, { type: "array", bookType: "xlsx", cellStyles: true, compression: true })), ext: to, note: `${ext}를 xlsx로 바꿔 열었습니다. ${wb.asText ? "번호와 날짜는 적힌 글자 그대로 두었습니다." : "값과 수식은 그대로지만"} 글꼴·색·테두리·차트는 빠집니다.` };
   }
   throw new Error(`.${ext}는 옛 형식입니다. ${/설치/.test(why) || !T ? `Microsoft Office가 없어 바꾸지 못했습니다. ${NOT_EDITABLE[ext]} 저장한 뒤 열어 주세요.` : `${why} ${NOT_EDITABLE[ext]} 저장한 뒤 열어도 됩니다.`}`);
 }
@@ -3441,15 +3447,18 @@ async function buildOutput(pages = S.pages) {
     const more = await checkEdits(r, pages, flat);
     if (more.size) { more.forEach((p) => flat.add(p)); r = await composePdf(pages, flat); }
   }
-  if (flat.size) r.note = `${flat.size > 1 ? flat.size + "쪽은" : "고친 쪽은"} 원래 글자가 파일에 남지 않도록 쪽 그림을 새로 만들었습니다.`;
-  return { bytes: r.bytes, ext: "pdf", raster: r.raster, note: r.note };
+  const notes = [];
+  if (flat.size) notes.push(`${flat.size > 1 ? flat.size + "쪽은" : "고친 쪽은"} 원래 글자가 파일에 남지 않도록 쪽 그림을 새로 만들었습니다.`);
+  if (r.scrubbed) notes.push(`옛 글을 옮겨 적은 메모 ${r.scrubbed}개에서 그 글을 지웠습니다.`);
+  if (r.left) notes.push(`책갈피 ${r.left}개의 이름에는 고치기 전 글이 남아 있습니다.`);
+  return { bytes: r.bytes, ext: "pdf", raster: r.raster, note: notes.join(" ") };
 }
 /** 쪽에 고친 글이 덮는 자리들을 PDF 좌표 네모로 */
 const coverBoxes = (p) => p.annots.filter((a) => a.cover).map(({ cover: q }) => { const [a, b] = p.vp.convertToPdfPoint(q.x, q.y), [c, d] = p.vp.convertToPdfPoint(q.x + q.w, q.y + q.h); return [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)]; });
 /** 쪽들을 PDF로 엮는다. flat: 보이는 모습 그대로 그림 한 장으로 새로 만들 쪽(엮다가 필요하면 더한다) */
 async function composePdf(pages, flat) {
   const L = window.PDFLib, { PDFDocument, PDFName, degrees, rgb } = L;
-  const { stripText, plantText, sweep, emptyPage, takenBy, prune, cutLinks } = await import("./pdftext.js");
+  const { stripText, plantText, sweep, emptyPage, slim, bringPages, dropPages, traces, scrubNotes, scrubDoc } = await import("./pdftext.js");
   const libs = new Map();   // 연 PDF → pdf-lib 문서(고칠 수 없으면 null)
   for (const p of pages) if (p.d && !libs.has(p.d)) {
     const src = p.d === S.doc ? (S.locked ? null : S.bytes) : p.d.srcBytes;
@@ -3459,23 +3468,21 @@ async function composePdf(pages, flat) {
   // 원래 문서를 바탕으로 쪽만 갈아 끼운다(목차·링크·양식이 남는다). 몇 쪽만 따로 저장할 때는 새 문서에 담는다.
   const main = pages === S.pages && S.doc && pages.some((p) => p.d === S.doc) ? libs.get(S.doc) : null;
   const same = main && pages.length === main.getPageCount() && pages.every((p, i) => p.d === S.doc && p.no === i);
-  const out = main ?? (await PDFDocument.create()), got = new Map(), whole = main?.getPages();
+  const out = main ?? (await PDFDocument.create()), got = new Map(), whole = main?.getPages(); let moved = false;
   for (const [d, l] of libs) if (l) {
     const mine = pages.filter((p) => p.d === d);
     if (l === out) { mine.forEach((p) => got.set(p, whole[p.no])); continue; }
-    const made = await out.copyPages(l, mine.map((p) => p.no));   // 한꺼번에 옮겨야 함께 쓰는 글꼴·그림이 겹쳐 들어가지 않는다
+    const made = await bringPages(L, out, l, mine.map((p) => p.no)); moved = true;   // 한꺼번에 옮겨야 함께 쓰는 글꼴·그림이 겹쳐 들어가지 않는다
     mine.forEach((p, i) => got.set(p, made[i]));
   }
-  if (!main) cutLinks(L, out, [...got.values()]);
-  let gone = [], raster = false, cut = !main;
-  const taken = [];   // 비우거나 지운 쪽이 쓰던 그림들
+  let gone = [], raster = false, cut = moved, slimmer = moved, scrubbed = 0;   // slimmer: 다른 쪽에 매달린 그림까지 정리해야 하는가
+  const edits = [];
   if (main && !same) {
     const keep = new Set(pages.map((p) => got.get(p)));
     for (const pg of whole) for (const k of ["Resources", "MediaBox", "CropBox", "Rotate"]) { const key = PDFName.of(k), v = pg.node.getInheritableAttribute(key); if (v && !pg.node.get(key)) pg.node.set(key, v); }
     const drop = whole.filter((pg) => !keep.has(pg));
-    drop.forEach((pg) => taken.push(takenBy(L, main, pg))); gone = drop.map((pg) => pg.ref);
     for (let i = whole.length - 1; i >= 0; i--) main.removePage(i);
-    if (gone.length) main.catalog.delete(PDFName.of("StructTreeRoot"));   // 지운 쪽의 글이 태그에 남지 않게
+    if (drop.length) { gone = dropPages(L, main, drop, [...keep].filter((pg) => pg && whole.includes(pg))); slimmer = true; }
   }
   for (const [n, p] of pages.entries()) {
     if (pages.length > 8 && n % 8 === 0) { toast(`저장 중… ${n + 1} / ${pages.length}`, 0); await new Promise((r) => setTimeout(r)); }
@@ -3493,12 +3500,17 @@ async function composePdf(pages, flat) {
     if (!p.annots.length) continue;
     await ensurePage(p);
     const covers = p.annots.filter((a) => a.cover);
-    if (covers.length && !flat.has(p)) { try { const r = stripText(L, out, pg, coverBoxes(p)); if (r.n) cut = true; if (r.taken) taken.push(...r.taken); if (r.hidden) flat.add(p); } catch { flat.add(p); } }
+    const e = covers.length ? await cutText(p) : [];
+    if (covers.length && !flat.has(p)) { try { const r = stripText(L, out, pg, coverBoxes(p), traces(e)); if (r.n) cut = slimmer = true; if (r.hidden) flat.add(p); } catch { flat.add(p); } }
     const whole1 = flat.has(p);
+    if (covers.length) {
+      edits.push(...e);
+      const q = scrubNotes(L, out, pg, traces(e)); gone.push(...q.refs); scrubbed += q.n; if (q.n) cut = true;
+    }
     let img;
     if (whole1) {
       const { cv } = await renderFull(p, 4, { annots: true, white: true, notes: false });   // 메모·입력 칸은 그대로 남기므로 그림에는 넣지 않는다
-      taken.push(takenBy(L, out, pg)); emptyPage(L, out, pg, coverBoxes(p)); cut = true;
+      emptyPage(L, out, pg); cut = slimmer = true;
       img = await out.embedJpg(await canvasBytes(cv, "image/jpeg", 0.9));
     } else {
       const k = capK(p, 4);
@@ -3506,21 +3518,24 @@ async function composePdf(pages, flat) {
       drawAnnots(cv.getContext("2d"), p.annots, k, null, false);
       img = await out.embedPng(await canvasBytes(cv));
     }
+    const uu = p.pdfPage.userUnit || 1;   // 화면 치수는 이 배율이 곱해져 있다
     const [bx, by, ex, ey] = p.pdfPage.view;   // 보이는 영역(CropBox와 MediaBox가 겹친 곳)
     const rot = ((pg.getRotation().angle % 360) + 360) % 360;
     // 화면은 쪽을 시계 방향으로 rot만큼 돌려 보여 주므로, 덧그림은 반대로 돌려 넣는다.
     const at = { 0: [bx, by], 90: [ex, by], 180: [ex, ey], 270: [bx, ey] }[rot] ?? [bx, by];
     // 덮는 바탕은 그림이 아니라 도형으로 넣는다(그림이면 가장자리에 옅은 선이 비친다)
     const c = Math.round(Math.cos((rot * Math.PI) / 180)), s = Math.round(Math.sin((rot * Math.PI) / 180));
+    // 원래 글자는 이미 뺐으므로 위쪽은 조금 덜 덮는다(촘촘한 줄에서 윗줄 글자의 꼬리가 잘리지 않게)
     if (!whole1) for (const { cover: q, bg } of covers) {
-      const u = q.x, v = p.h - q.y - q.h, h = parseInt(bg.slice(1), 16);
-      pg.drawRectangle({ x: at[0] + u * c - v * s, y: at[1] + u * s + v * c, width: q.w, height: q.h, rotate: degrees(rot), color: rgb((h >> 16) / 255, ((h >> 8) & 255) / 255, (h & 255) / 255) });
+      const u = q.x / uu, v = (p.h - q.y - q.h) / uu, h = parseInt(bg.slice(1), 16);
+      pg.drawRectangle({ x: at[0] + u * c - v * s, y: at[1] + u * s + v * c, width: q.w / uu, height: (q.h * 0.86) / uu, rotate: degrees(rot), color: rgb((h >> 16) / 255, ((h >> 8) & 255) / 255, (h & 255) / 255) });
     }
-    pg.drawImage(img, { x: at[0], y: at[1], width: p.w, height: p.h, rotate: degrees(rot) });
+    pg.drawImage(img, { x: at[0], y: at[1], width: p.w / uu, height: p.h / uu, rotate: degrees(rot) });
     try { plantText(L, out, pg, [...(whole1 ? await keptLines(p) : []), ...textLines(p)]); } catch {}
   }
-  if (cut || gone.length) { await out.flush(); prune(L, out, taken); sweep(L, out, gone); }
-  return { bytes: await out.save(), raster };
+  const left = edits.length ? scrubDoc(L, out, edits, traces(edits)) : 0;
+  if (cut || gone.length) { await out.flush(); if (slimmer) await slim(L, out, () => new Promise((r) => setTimeout(r))); sweep(L, out, gone); }
+  return { bytes: await out.save(), raster, scrubbed, left };
 }
 /** 그림으로 새로 만드는 쪽에 도로 심을 글자: 원래 글자 가운데 덮지 않은 것 */
 async function keptLines(p) {
@@ -3551,6 +3566,12 @@ async function keptLines(p) {
   }
   return out;
 }
+/** 고친 줄마다 원래 글과 새 글: [{ was, now }] */
+async function cutText(p) {
+  const items = p.ocr ? (p.text ?? []).map((it) => { const b = it.q ?? it, a = it.q?.a ?? 0, C = Math.cos(a), N = Math.sin(a), n = it.t.length; return [...it.t].map((c, i) => { const x = (b.w * (i + 0.5)) / n, y = b.h / 2; return [c, b.x + x * C - y * N, b.y + x * N + y * C]; }); })
+    : (await p.pdfPage.getTextContent()).items.filter((it) => it.str?.trim()).map((it) => { const [a, b, c, d, e, f] = it.transform, q = Math.hypot(a, b) || 1, n = it.str.length; return [...it.str].map((ch, i) => { const w = (it.width * (i + 0.5)) / n; return [ch, ...p.vp.convertToViewportPoint(e + (a / q) * w + c * 0.3, f + (b / q) * w + d * 0.3)]; }); });
+  return p.annots.filter((a) => a.cover).map(({ cover: q, text }) => ({ now: text ?? "", was: items.map((l) => l.filter(([, x, y]) => x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h).map(([c]) => c).join("")).filter(Boolean).join(" ") }));
+}
 /** 글상자와 고친 글의 줄마다 놓인 자리(PDF 좌표)와 글자 너비 */
 function textLines(p) {
   const out = [];
@@ -3577,7 +3598,8 @@ async function checkEdits({ bytes }, pages, flat) {
       const boxes = coverBoxes(p), all = async (pg) => (await pg.getTextContent()).items.filter((it) => it.str.trim());
       const inBox = (x, y) => boxes.some((b) => x >= b[0] - 1 && x <= b[2] + 1 && y >= b[1] - 1 && y <= b[3] + 1);
       const split = (l) => { const o = { in: "", out: new Map() }; for (const it of l) { const [, , c, d, e, f] = it.transform, a = it.transform[0], b = it.transform[1], q = Math.hypot(a, b) || 1, n = it.str.length; [...it.str].forEach((ch, k) => { if (!ch.trim()) return; const w = (it.width * (k + 0.5)) / n; if (inBox(e + (a / q) * w + c * 0.3, f + (b / q) * w + d * 0.3)) o.in += ch; else o.out.set(ch, (o.out.get(ch) ?? 0) + 1); }); } return o; };
-      const was = split(await all(p.pdfPage)), now = split(await all(await doc.getPage(i + 1))), mine = p.annots.filter((a) => a.type === "text").map((a) => a.text).join("");
+      const was = split(await all(p.pdfPage)), now = split(await all(await doc.getPage(i + 1))), near = (a) => { const r = annotBox(a); return p.annots.some(({ cover: q }) => q && r.x < q.x + q.w && r.x + r.w > q.x && r.y < q.y + q.h && r.y + r.h > q.y); };
+      const mine = p.annots.filter((a) => a.type === "text" && near(a)).map((a) => a.text).join("");
       const extra = new Map(); for (const ch of mine) extra.set(ch, (extra.get(ch) ?? 0) + 1);
       let lost = 0; for (const [ch, n] of was.out) lost += Math.max(0, n - (now.out.get(ch) ?? 0));
       if (lost > 2) bad.add(p);   // 상자 가장자리에 걸친 글자 한둘은 셈이 갈릴 수 있다

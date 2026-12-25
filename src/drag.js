@@ -52,6 +52,8 @@ export function readOrder(lines) {
         b.two = isTwo(b.L, b.R, h) && mixed(b.L, b.R);
         if (b.two) n += b.L.length + b.R.length;
       }
+      const rows = (k) => bands.reduce((a, b) => a + (b.two ? b[k].length : 0), 0);
+      if (Math.min(rows("L"), rows("R")) < 12) n = 0;   // 줄이 몇 안 되면 단보다 두 칸짜리 표이기 쉽다
       if (n && (!best || n > best.n)) best = { n, X, bands };
     }
     if (!best) return ls;
@@ -83,7 +85,7 @@ export function readOrder(lines) {
   /** 두 무리가 나란한 두 단인가: 둘 다 글줄다운 너비의 줄이 셋 이상이고, 사이가 벌어져 있고, 높이가 겹친다. */
   function isTwo(L, R, h) {
     if (L.length < 3 || R.length < 3) return false;
-    const long = (g) => { const w = Math.max(...g.map((l) => l.x1 - l.x0)); return w >= h * 9 && g.filter((l) => l.x1 - l.x0 >= Math.max(h * 5, w * 0.6)).length >= Math.max(3, g.length * 0.6); };   // 글줄은 거의 단 너비를 채운다
+    const long = (g) => { const w = Math.max(...g.map((l) => l.x1 - l.x0)); return w >= h * 9 && g.filter((l) => l.x1 - l.x0 >= Math.max(h * 5, w * 0.7)).length >= Math.max(3, g.length * 0.6); };   // 글줄은 거의 단 너비를 채운다
     if (!long(L) || !long(R)) return false;
     const gap = Math.min(...R.map((l) => l.x0)) - Math.max(...L.map((l) => l.x1)), wide = (g) => Math.max(...g.map((l) => l.x1 - l.x0));
     if (gap < h * 0.4 || gap > Math.max(h * 5, 0.55 * Math.min(wide(L), wide(R)))) return false;   // 너무 멀면 성긴 표다
@@ -91,13 +93,26 @@ export function readOrder(lines) {
     if (Math.min(b, d) - Math.max(a, c) < Math.min(b - a, d - c) * 0.5) return false;
     // 줄 사이가 성긴 것은 단이 아니라 표나 보기 목록이다
     const tight = (g) => { const y = g.map((l) => l.y0).sort((p, q) => p - q), s = []; for (let i = 1; i < y.length; i++) if (y[i] - y[i - 1] > h * 0.5) s.push(y[i] - y[i - 1]); return !s.length || med(s) < h * 3.2; };
-    return tight(L) && tight(R);
+    if (!tight(L) || !tight(R)) return false;
+    // 줄이 바뀐 칸이 섞인 표: 벌어진 틈(칸의 경계)이 좌우 같은 높이에서 거듭 나온다
+    const starts = (g) => { const y = g.map((l) => l.y0).sort((p, q) => p - q), s = []; for (let i = 1; i < y.length; i++) if (y[i] - y[i - 1] > h * 0.5) s.push([y[i] - y[i - 1], y[i]]); const base = s.map((q) => q[0]).sort((p, q) => p - q)[Math.floor(s.length * 0.2)]; return s.filter((q) => q[0] > base * 1.2).map((q) => q[1]); };
+    const p = starts(L), q = starts(R), both = p.filter((y) => q.some((z) => Math.abs(y - z) < h * 0.25)).length;
+    return !(both >= 3 && both >= 0.7 * Math.min(p.length, q.length));
   }
   const order = new Map(lines.map((l, i) => [l, i]));
   const out = go(lines, 0);
   return split ? out : null;
 }
 
+/** 줄 l에서 자리 x의 양옆에 붙은 덩이 가운데 좁은 쪽의 너비. 비슷한 틈이 또 나오면 거기서 끊는다: 숫자표의 칸은 좁고 단의 글줄은 넓다. */
+function beside(l, x) {
+  const it = [...l.items].sort((a, b) => a.x - b.x), k = it.findIndex((i) => i.x >= x); if (k < 1) return 0;
+  const gap = (it[k].x - it[k - 1].x - it[k - 1].w) * 0.75;
+  let a = k - 1, b = k;
+  while (a > 0 && it[a].x - it[a - 1].x - it[a - 1].w < gap) a--;
+  while (b < it.length - 1 && it[b + 1].x - it[b].x - it[b].w < gap) b++;
+  return Math.min(it[k - 1].x + it[k - 1].w - it[a].x, it[b].x + it[b].w - it[k].x);
+}
 /** 단 사이가 좁아 한 줄로 묶인 줄들을 나눈다: 같은 자리에 빈틈이 있는 줄이 많으면 그 자리가 단 사이다. */
 function gutters(lines) {
   for (let round = 0; round < 3; round++) {
@@ -124,7 +139,7 @@ function gutters(lines) {
       if (at.length < across * 2) continue;
       // 양쪽 모두 글줄다운 너비여야 단이다(줄 끝 낱말 앞의 빈틈이 우연히 겹친 것이 아니라)
       const mid = (f) => { const v = [...own].map(f).sort((p, q) => p - q); return v[v.length >> 1]; };
-      if (mid((l) => Math.min(x - l.x0, l.x1 - x) / (l.y1 - l.y0)) > 7) best = { x, own, n: at.length };
+      if (mid((l) => beside(l, x) / (l.y1 - l.y0)) > 7) best = { x, own, n: at.length };
     }
     if (!best) return lines;
     const part = (items) => ({ items, x0: Math.min(...items.map((i) => i.x)), x1: Math.max(...items.map((i) => i.x + i.w)), y0: Math.min(...items.map((i) => i.y)), y1: Math.max(...items.map((i) => i.y + i.h)) });

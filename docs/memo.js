@@ -18,11 +18,21 @@ async function tx(mode, f) {
 }
 
 // ───────── 붙여 넣은 내용 다듬기 ─────────
-const INLINE = { B: "b", STRONG: "b", I: "i", EM: "i", U: "u", SUP: "sup", SUB: "sub" };
+const INLINE = { B: "b", STRONG: "b", I: "i", EM: "i", U: "u", SUP: "sup", SUB: "sub", S: "s", STRIKE: "s", DEL: "s" };
 const TABLE = new Set(["TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TD", "TH"]);
 const BLOCK = new Set(["P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "PRE", "SECTION", "ARTICLE", "HEADER", "FOOTER", "MAIN", "FIGURE", "FIGCAPTION", "DL", "DT", "DD", "ADDRESS", "UL", "OL", "LI", "TABLE", "HR", "CAPTION", "ASIDE", "NAV"]);
-const SKIP = new Set(["SCRIPT", "STYLE", "HEAD", "META", "LINK", "TITLE", "TEMPLATE", "NOSCRIPT", "IFRAME", "OBJECT", "EMBED", "SVG", "MATH", "INPUT", "BUTTON", "SELECT", "TEXTAREA", "COLGROUP", "COL"]);
+const SKIP = new Set(["SCRIPT", "STYLE", "HEAD", "META", "LINK", "TITLE", "TEMPLATE", "NOSCRIPT", "IFRAME", "OBJECT", "EMBED", "SVG", "INPUT", "BUTTON", "SELECT", "TEXTAREA", "COLGROUP", "COL"]);
 const NOPIC = "[그림]";
+/** 수식(MathML)과 수식 그림의 글 */
+const formula = (t) => t.trim().replace(/^\{\\displaystyle\s*([^]*)\}$/, "$1").trim();
+const mathText = (n) => formula(n.getAttribute("alttext") || n.querySelector('annotation[encoding*="tex" i]')?.textContent || n.textContent.replace(/\s+/g, " "));
+/** 담을 수 없는 바깥 그림 대신 남길 글: 수식이나 그림 글자면 그 글, 아니면 [그림] */
+function picText(n) {
+  const alt = (n.getAttribute("alt") ?? "").trim(), size = (k) => { const v = parseInt(n.getAttribute(k)); return v >= 0 && v < 3; };
+  if (size("width") || size("height")) return "";   // 방문 기록용 점
+  if (/^\{\\displaystyle/.test(alt) || (alt && /math|latex|\btex\b/i.test(n.className))) return formula(alt);
+  return /^[\p{Extended_Pictographic}\u200d\ufe0f\u{1f1e6}-\u{1f1ff}\u{1f3fb}-\u{1f3ff}]+$/u.test(alt) ? alt : NOPIC;
+}
 const PICTURE = /^data:image\/(png|jpe?g|gif|webp|bmp);/i;
 /** 글·굵기·목록·표·그림만 남긴다(색·글꼴·바깥 주소·스크립트는 버린다). own: 메모장에 저장해 둔 것(빈칸을 그대로 둔다) */
 export function clean(html, own = false) {
@@ -30,18 +40,21 @@ export function clean(html, own = false) {
   const isBlock = (n) => n.nodeType === 1 && BLOCK.has(n.tagName);
   // 줄의 처음과 끝에 있는 빈칸만 버린다. 빈칸이 굵은 글씨 같은 조각 안에 홀로 있어도 줄 가운데면 남긴다.
   let start = true, last = null;   // start: 줄 처음이거나 바로 앞이 빈칸, last: 빈칸으로 끝난 글 조각
-  const edge = () => { if (last) { last.data = last.data.slice(0, -1); if (!last.data) last.remove(); } last = null; start = true; };
+  const edge = () => { if (last) { last.data = last.data.slice(0, -1); if (!last.data) { const b = last.parentNode; last.remove(); if (b?.parentNode && !b.childNodes.length && /^[BS]$/.test(b.nodeName)) b.remove(); } } last = null; start = true; };
+  let heavy = false, struck = false;   // 문단·칸에 걸린 굵게·취소선: 그 안의 글 조각마다 입힌다
   const text = (to, data, pre) => {
     let t = data.replace(/\r\n?/g, "\n").replace(/[\0-\x08\x0b\x0c\x0e-\x1f]/g, "");
     if (/^(TABLE|THEAD|TBODY|TFOOT|TR|UL|OL)$/.test(to.nodeName) && !t.trim()) return;
     if (!pre) { t = t.replace(/[ \t\n]+/g, " "); if (start) t = t.replace(/^ /, ""); }
     if (!t) return;
-    const n = document.createTextNode(own ? t : t.replace(/\xa0/g, " ")); to.append(n);
+    const n = document.createTextNode(own ? t : t.replace(/\xa0/g, " ")); to.append([[heavy, "b"], [struck, "s"]].reduce((q, [on, tag]) => (on && t.trim() ? el(tag, {}, q) : q), n));
     last = !pre && t.endsWith(" ") ? n : null; start = !!last;
   };
   const walk = (from, to, pre, depth) => {
-    if (depth > 150) { text(to, from.textContent, pre); return; }
+    if (depth > 150) { for (const c of from.childNodes) text(to, c.textContent, pre); return; }
+    const wasHeavy = heavy, wasStruck = struck;
     for (const n of from.childNodes) {
+      heavy = wasHeavy; struck = wasStruck;
       if (n.nodeType === 3) { text(to, n.data, pre); continue; }
       const tag = n.nodeType === 1 ? n.tagName.toUpperCase() : "";
       if (!tag || SKIP.has(tag)) continue;
@@ -49,23 +62,39 @@ export function clean(html, own = false) {
       if (/display\s*:\s*none|mso-hide\s*:\s*all/i.test(st)) continue;
       const p = pre || tag === "PRE" || /white-space\s*:\s*(pre|break-spaces)/i.test(st);
       let q = null;
+      if (tag === "MATH") { text(to, mathText(n), false); continue; }
+      if (n.getAttribute("aria-hidden") === "true" && n.parentNode.querySelector("math")) continue;   // 수식을 그린 조각(글은 위에서 담았다)
       if (tag === "BR" || tag === "HR") { edge(); to.append(el(tag.toLowerCase())); continue; }
       if (tag === "IMG") {
         const src = n.getAttribute("src") ?? "";
-        if (PICTURE.test(src)) { to.append(el("img", { src, alt: "" })); last = null; start = false; } else if (/^file:|^cid:/i.test(src)) text(to, NOPIC, true);
+        if (PICTURE.test(src)) { to.append(el("img", { src, alt: "" })); last = null; start = false; } else { const t = picText(n); if (t) text(to, t, true); }
         continue;
       }
-      const block = isBlock(n) || TABLE.has(tag);
+      const block = isBlock(n) || TABLE.has(tag), bold = /font-weight\s*:\s*(bold|[6-9]00)/i.test(st);
       if (block) edge();
+      if (/font-weight\s*:\s*(normal|[1-5]00)/i.test(st)) heavy = false; else if (bold && block) heavy = true;
+      if (/text-decoration[^;:]*:[^;]*line-through/i.test(st)) struck = true;
       if (TABLE.has(tag)) {
         q = el(tag.toLowerCase());
         for (const a of ["colspan", "rowspan"]) { const v = parseInt(n.getAttribute(a)); if (v > 1 && v < 1000) q.setAttribute(a, v); }
       } else if (tag === "UL" || tag === "OL" || tag === "LI") { q = el(tag.toLowerCase()); const v = parseInt(n.getAttribute("start")); if (tag === "OL" && v > 1 && v < 1e6) q.setAttribute("start", v); }
-      else if (INLINE[tag] && !/font-weight\s*:\s*(normal|400)/i.test(st)) q = el(INLINE[tag]);
-      else if (/font-weight\s*:\s*(bold|[6-9]00)/i.test(st) && !BLOCK.has(tag)) q = el("b");
-      else if (/^H[1-6]$/.test(tag)) { const b = el("b"); walk(n, b, p, depth + 1); edge(); if (b.childNodes.length) to.append(el("div", {}, b)); continue; }
+      else if (INLINE[tag] && !/font-weight\s*:\s*(normal|400)/i.test(st)) { q = el(INLINE[tag]); if (q.tagName === "B") heavy = false; if (q.tagName === "S") struck = false; }
+      else if (bold && !BLOCK.has(tag)) { q = el("b"); heavy = false; }
+      else if (/^H[1-6]$/.test(tag)) { heavy = false; const b = el("b"); walk(n, b, p, depth + 1); edge(); if (b.childNodes.length) to.append(el("div", {}, b)); continue; }
       else if (BLOCK.has(tag)) {
-        if ([...n.children].some(isBlock) || (to.nodeName === "LI" && n.parentNode.childElementCount === 1)) { walk(n, to, p, depth + 1); edge(); continue; }   // 겹친 상자는 한 겹으로 편다
+        if (to.nodeName === "LI" && n.parentNode.childElementCount === 1 && n.parentNode.textContent.trim() === n.textContent.trim() && ![...n.children].some(isBlock)) { walk(n, to, p, depth + 1); edge(); continue; }
+        if ([...n.children].some(isBlock)) {   // 겹친 상자는 한 겹으로 편다. 상자에 바로 든 글은 앞뒤 줄에 붙지 않게 제 줄로 감싼다.
+          const runs = [];
+          for (const c of n.childNodes) { const b = isBlock(c); if (b || !runs.length || runs.at(-1).b) runs.push({ b, childNodes: [c] }); else runs.at(-1).childNodes.push(c); }
+          const h = heavy, k = struck;
+          for (const r of runs) {
+            heavy = h; struck = k;
+            if (r.b) { walk(r, to, p, depth + 1); continue; }
+            if (!r.childNodes.some((c) => c.nodeType === 1 || (c.nodeType === 3 && c.data.trim()))) continue;
+            const line = el("div"); walk(r, line, p, depth + 1); edge(); if (line.childNodes.length) to.append(line);
+          }
+          edge(); continue;
+        }
         q = el("div"); if (own && n.classList.contains("src") && n.textContent) q.className = "src";
       } else { walk(n, to, p, depth + 1); continue; }
       walk(n, q, p, depth + 1);
@@ -73,7 +102,7 @@ export function clean(html, own = false) {
       if (q.childNodes.length || TABLE.has(tag)) to.append(q);
     }
   };
-  walk(new DOMParser().parseFromString(html, "text/html").body, out, own, 0);
+  walk(new DOMParser().parseFromString(own ? "<body>" + html : html, "text/html").body, out, own, 0);
   edge();
   return out;
 }
@@ -133,7 +162,7 @@ async function shrink(blob) {
  */
 export function installMemo(o) {
   const box = $("memo"), ed = $("memoEd"), list = $("memoList"), foot = $("memoCount");
-  let all = [], cur = null, timer = 0, dirty = false, loaded = null, gone = null, goneTimer = 0, caret = null;
+  let all = [], cur = null, timer = 0, dirty = false, loaded = null, gone = [], goneTimer = 0, caret = null;
   const chan = "BroadcastChannel" in window ? new BroadcastChannel("miribogi-memo") : null;
 
   // ───── 저장 ─────
@@ -242,6 +271,19 @@ export function installMemo(o) {
     if (!keepList) listing(false);
   }
   function go(m) { flush(); show(all.find((x) => x.id === m.id) ?? m); ed.focus(); toEnd(); }
+  /** 내용을 갈아 끼워도 쓰던 자리를 지킨다. 돌려주는 함수를 부르면 그 자리로 돌아간다. */
+  function stay() {
+    const s = getSelection(), top = ed.scrollTop;
+    if (document.activeElement !== ed || !s.rangeCount || !ed.contains(s.focusNode)) return () => { ed.scrollTop = top; };
+    const r = document.createRange(); r.selectNodeContents(ed); const all0 = r.toString(); r.setEnd(s.focusNode, s.focusOffset); const before = r.toString(), after = all0.length - before.length;
+    return () => {
+      const now = ed.textContent, tw = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+      let n = now.startsWith(before) ? before.length : Math.max(0, now.length - after), t = tw.nextNode(), last = null;
+      while (t && n > t.length) { n -= t.length; last = t; t = tw.nextNode(); }
+      if (t) getSelection().collapse(t, n); else if (last) getSelection().collapse(last, last.length); else toEnd();
+      ed.scrollTop = top;
+    };
+  }
   // 다른 창(탭)에서 메모가 바뀌었을 때
   async function sync() {
     if (!loaded) return;
@@ -250,7 +292,7 @@ export function installMemo(o) {
     try { await read(); } catch { return; }
     const m = all.find((x) => x.id === cur?.id);
     if (dirty) { if (m) { all[all.indexOf(m)] = cur; } return; }
-    if (m && m.html !== cur.html) show(m, true); else if (m) cur = m; else if (cur?.html) show(all[0] ?? fresh(), true);
+    if (m && m.html !== cur.html) { const back = stay(); show(m, true); back(); } else if (m) cur = m; else if (cur?.html) show(all[0] ?? fresh(), true);
     if (!list.hidden) listing(true);
   }
   chan?.addEventListener("message", sync);
@@ -278,12 +320,12 @@ export function installMemo(o) {
     catch (e) { all.push(m); byTime(); listing(wasList); return o.toast(`메모를 지우지 못했습니다. (${e?.message ?? e})`, 5000); }
     if (m === cur) show(all[0] ?? fresh());
     listing(wasList);
-    gone = m; $("memoGone").hidden = false; clearTimeout(goneTimer);
-    goneTimer = setTimeout(() => { gone = null; $("memoGone").hidden = true; }, 10000);
+    gone.push(m); $("memoGone").hidden = false; clearTimeout(goneTimer);
+    goneTimer = setTimeout(() => { gone = []; $("memoGone").hidden = true; }, 10000);
   }
   $("memoBack").onclick = async () => {
-    const m = gone; if (!m) return;
-    gone = null; $("memoGone").hidden = true; clearTimeout(goneTimer);
+    const m = gone.pop(); if (!m) return;   // 잇달아 지웠으면 누를 때마다 하나씩 되살린다
+    if (!gone.length) { $("memoGone").hidden = true; clearTimeout(goneTimer); }
     flush(); all.push(m); byTime(); show(m); store(m);
   };
 
@@ -308,11 +350,11 @@ export function installMemo(o) {
     const text = normal(dt.getData("text/plain")), html = plain ? "" : dt.getData("text/html"), pic = [...(dt.files ?? [])].find((f) => /^image\//.test(f.type));
     const d = el("div");
     if (html) d.append(clean(html));
-    const onlyPic = pic && !d.querySelector("img, table") && !d.textContent.replaceAll(NOPIC, "").trim();   // 한글·Word에서 그림만 복사하면 글에는 파일 주소뿐이다
+    const onlyPic = pic && !d.querySelector("img, table") && (!d.textContent.replaceAll(NOPIC, "").trim() || (!text.trim() && !new DOMParser().parseFromString(html, "text/html").body.textContent.trim()));   // 한글·Word에서 그림만 복사하면 글에는 파일 주소뿐이다
     if (html && !onlyPic) {
-      const rich = d.querySelector("table, ul, ol, b, i, u, sup, sub") || d.querySelector("img");
+      const rich = d.querySelector("table, ul, ol, b, i, u, s, sup, sub") || d.querySelector("img");
       if (rich && (d.textContent.trim() || d.querySelector("img"))) { if (d.lastElementChild?.tagName === "TABLE" && d.lastElementChild === d.lastChild) d.append(el("div", {}, el("br"))); insertHtml(d.innerHTML); return true; }   // 표 뒤에 이어 쓸 줄을 둔다
-      if (!text.trim() && d.textContent.trim()) { insertText(toText(d).replace(/\n$/, "")); return true; }
+      if (d.textContent.trim() && (!text.trim() || d.textContent.includes(NOPIC))) { insertText(toText(d).replace(/\n$/, "")); return true; }
     }
     if (text.trim() && !onlyPic) { insertText(text.replace(/\n$/, "")); return true; }
     if (!pic) { if (text && !plain) insertText(text); return !!text; }
@@ -410,6 +452,7 @@ export function installMemo(o) {
     const dt = e.clipboardData;
     if (!dt || (!dt.getData("text/plain") && !dt.getData("text/html") && !dt.files.length)) return;
     e.preventDefault();
+    if (!dt.getData("text/plain") && !dt.getData("text/html") && ![...dt.files].some((f) => /^image\//.test(f.type))) return o.toast("그림이 아닌 파일은 메모장에 붙여 넣을 수 없습니다. 파일을 보려면 창에 끌어다 놓으세요.", 4000);
     // 붙여넣기 자료는 이 순간에만 읽을 수 있으므로 옮겨 담아 둔다
     const got = { "text/plain": dt.getData("text/plain"), "text/html": dt.getData("text/html") }, files = [...dt.files], copy = { getData: (k) => got[k] ?? "", files };
     await open(true); await load(); listing(false); place(false);

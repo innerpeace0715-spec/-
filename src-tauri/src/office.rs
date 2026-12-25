@@ -66,7 +66,7 @@ try {
   $a.Visible = $false; $a.DisplayAlerts = 0; $a.AutomationSecurity = 3
   try { $a.Options.UpdateLinksAtOpen = $false } catch {}
   $d = $a.Documents.Open($env:MB_IN, $false, $true, $false, 'x')
-  try { if ($env:MB_KIND -eq 'new') { $d.SaveAs2($env:MB_TMP, 16) } else { $d.ExportAsFixedFormat($env:MB_TMP, 17) } } finally { $d.Close($false) }
+  try { if ($env:MB_KIND -eq 'new') { try { $d.SaveAs2($env:MB_TMP, 16) } catch { $o = $env:MB_TMP; $k = 16; $d.SaveAs([ref]$o, [ref]$k) } } else { $d.ExportAsFixedFormat($env:MB_TMP, 17) } } finally { $d.Close($false) }
 } finally { $a.Quit() }"#),
         "xls" | "xlsx" | "xlsm" | "xlsb" | "xltx" | "ods" => ("EXCEL", "xlsx", r#"try { $a = New-Object -ComObject Excel.Application } catch { exit 3 }
 Note-Pid
@@ -167,6 +167,7 @@ function Note-Pid {{
             Some(st) => {
                 if st.code() == Some(3) {
                     MISSING[app_idx].store(now().max(1), Ordering::Relaxed);
+                    break Err("Office가 설치되어 있지 않음".to_string());
                 }
                 break Err("변환 실패".to_string());
             }

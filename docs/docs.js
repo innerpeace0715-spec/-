@@ -329,7 +329,7 @@ async function convert(bytes, ext) {
   // ── 스프레드시트
   if (SHEET_EXT.includes(ext) && ext !== "numbers") {
     await lib("vendor/xlsx.min.js");
-    const wb = window.XLSX.read(bytes, { type: "array" });
+    const wb = readBook(bytes, { type: "array" });
     const html = wb.SheetNames.map((name) => {
       const table = window.XLSX.utils.sheet_to_html(wb.Sheets[name]).match(/<table[\s\S]*<\/table>/)?.[0] ?? "";
       return `<h2>${esc(name)}</h2>${table.replace("<table", '<table class="grid"')}`;
@@ -464,3 +464,17 @@ export const FRAME_CSS = `
   @media (prefers-color-scheme: dark) { html { background: #1f1f23; } }
   @media print { html { background: #fff; } body { padding: 0; } body > .sheet { box-shadow: none; padding: 0; max-width: none; border-radius: 0; } }
 `;
+
+/**
+ * 표 파일을 읽는다. 속이 HTML이나 줄 글인 .xls(은행·행정 사이트에서 내려받은 것)는 읽는 쪽이 값을 어림해 앞자리 0이나 긴 번호를 바꿔 버리므로
+ * 적힌 글을 그대로 두고, 그대로 되돌아오는 수만 수로 바꾼다. wb.asText: 그렇게 읽었는가
+ */
+export function readBook(bytes, opt) {
+  const X = window.XLSX, ole = bytes[0] === 0xd0 && bytes[1] === 0xcf, zip = bytes[0] === 0x50 && bytes[1] === 0x4b, biff = bytes[0] === 9 && bytes[1] <= 8;
+  const head = ole || zip || biff ? "" : new TextDecoder("latin1").decode(bytes.subarray(0, 4000)).replace(/\0/g, "");
+  if (!head || /urn:schemas-microsoft-com:office:spreadsheet"/.test(head)) return X.read(bytes, opt);
+  const wb = X.read(bytes, { ...opt, raw: true });
+  for (const ws of Object.values(wb.Sheets)) for (const c of Object.values(ws)) if (c?.t === "s" && /^-?(0|[1-9]\d{0,14})(\.\d+)?$/.test(c.v) && String(Number(c.v)) === c.v) { c.t = "n"; c.v = Number(c.v); delete c.w; delete c.h; delete c.r; }
+  wb.asText = true;
+  return wb;
+}
