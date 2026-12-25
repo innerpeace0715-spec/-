@@ -42,6 +42,9 @@ def vc(F,n):d=np.zeros(F.size,np.uint32);mo.optimize_vertex_cache(d,F.astype(np.
 def zz(a,comp):
     """성분별로 앞 값과의 차이를 저장해 잘 눌리게 한다"""
     a=a.reshape(-1,comp).astype(np.int64);d=np.diff(a,axis=0,prepend=0).T.ravel();z=np.where(d>=0,d*2,-d*2-1);return z
+def zz8(a,comp):
+    """한 바이트용: 차이를 256으로 감아서 담는다. 풀 때도 더한 값을 int8 로 감는다"""
+    a=a.reshape(-1,comp).astype(np.int64);d=np.diff(a,axis=0,prepend=0).T.ravel();d=(d+128)%256-128;return np.where(d>=0,d*2,-d*2-1)
 def u8pl(z,n):b=z.astype('<u8' if n>4 else '<u4').view(np.uint8).reshape(len(z),-1)[:,:n];return b.T.tobytes()
 def main():
     items={};jobs=[]
@@ -99,7 +102,7 @@ def pack():
         lock=None;L1=simp(V,N,o['uv'],o['F'],.30 if not isH else .45,.03 if not isF else .02);L2=simp(V,N,o['uv'],o['F'][~np.isin(o['p'][o['F'][:,0]],[13,14])] if isF else o['F'],.10 if not isH else .22,.09)
         W=o['W'];ix=np.argsort(-W,axis=1)[:,:4];w=np.take_along_axis(W,ix,1);w/=w.sum(1,keepdims=True);w8=np.round(w*255).astype(int);w8[:,0]+=255-w8.sum(1);ix=np.where(w8>0,ix,0)
         m=dict(n=n,b=[]);uv=np.round(np.clip(o['uv'],0,1)*65535)
-        m['b'].append(put(u8pl(zz(np.round(V*10000),3),2)));m['b'].append(put(u8pl(zz(np.round(np.clip(N,-1,1)*127),3),1)));m['b'].append(put(u8pl(zz(uv,2),3)))
+        m['b'].append(put(u8pl(zz(np.round(V*10000),3),2)));m['b'].append(put(u8pl(zz8(np.round(np.clip(N,-1,1)*127),3),1)));m['b'].append(put(u8pl(zz(uv,2),3)))
         m['b'].append(put(ix.T.astype(np.uint8).tobytes()));m['b'].append(put(w8.T.astype(np.uint8).tobytes()));m['b'].append(put(u8pl(zz(np.round(o['L']*10000),3),2)));m['b'].append(put(u8pl(zz(np.round(np.clip(o['D']/.0006,-127,127)),3),2)))
         m['b'].append(put(np.stack([o['p'],o['l'],np.round(o['ao']*255),np.round(np.clip(o['aw'],0,1)*255)]).astype(np.uint8).tobytes()))
         m['i']=[]
