@@ -1,5 +1,5 @@
-// 자동 생성(web/build.mjs) — 버전 3.1.1
-const CACHE = "miribogi-3.1.1";
+// 자동 생성(web/build.mjs) — 버전 3.1.2
+const CACHE = "miribogi-3.1.2";
 const SHELL = ["./","index.html","app.js","docs.js","web.js","ocr.js","dewarp.js","drag.js","edit.js","editsheet.js","pack.js","pdftext.js","memo.js","hypua.js","vendor/xlsx.min.js","style.css","icon.png","icon-192.png","icon-512.png","manifest.webmanifest","vendor/pdf.min.js","vendor/pdf.worker.min.js"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });

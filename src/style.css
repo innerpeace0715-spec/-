@@ -605,10 +605,13 @@ dialog.keys .krowend .knote { flex: 1; }
 @media (max-width: 1120px) { #btnKeys { display: none; } }
 @media (max-width: 1080px) { #btnPrint { display: none; } #colors { gap: 4px; padding: 3px 6px; } #bar { gap: 6px; padding: 0 8px; } }
 @media (max-width: 990px) { #zoomSeg .ib { display: none; } }
+@media (max-width: 720px) { #zoomSeg { display: none; } #tools .ib { width: 32px; } .group:first-child { min-width: 70px; } }   /* 열기·저장 단추가 도구에 가리지 않게 */
+@media (max-width: 620px) { #bar { gap: 4px; padding: 0 6px; } #bar .group { gap: 2px; } #bar .ib { width: 28px; } #tools { gap: 0; } .group:first-child { min-width: 58px; } #bar .tb { padding: 0 8px; min-width: 42px; } }
+@media (max-width: 520px) { #tools + .seg { display: none; } }
 @media (max-width: 860px) {   /* 좁은 창: 문서를 밀지 않고 위에 겹친다 */
   body.memo { --memo: 0px; } body.memo #start { right: calc(var(--memow, 340px) + 10px); padding-left: 12px; padding-right: 12px; }
   body.memo #find { right: auto; left: 10px; max-width: calc(100% - 30px - var(--memow, 340px)); } body.memo #findInput { flex: 1 1 80px; width: 80px; min-width: 60px; } body.memo #findCount { min-width: 40px; }
   #memo { width: min(var(--memow, 340px), calc(100% - 20px)); background: linear-gradient(180deg, var(--sheen), transparent 46%), var(--glass-strong); }
 }
-@media (max-width: 620px) { body.memo #find { top: auto; bottom: 14px; max-width: calc(100% - 20px); z-index: 60; } body.memo #memoFoot { visibility: hidden; } }
+@media (max-width: 620px) { body.memo #find { top: auto; bottom: 14px; max-width: calc(100% - 20px); z-index: 60; } body.memo:has(#find:not([hidden])) #memoFoot { visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) { *, body::before { transition: none !important; animation: none !important; } }

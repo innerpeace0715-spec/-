@@ -156,7 +156,7 @@ export async function slim(L, doc, tick) {
   const words = new Map();   // 묶음 → 그 안에 나오는 이름들(풀 수 없으면 null)
   const wordsIn = (t) => (t === null ? null : new Set([...t.matchAll(/\/([^\s()<>[\]{}/%]+)/g)].map((m) => plain(m[1]))));
   const wordsOf = (x) => { if (!words.has(x)) words.set(x, wordsIn(streamText(L, x))); return words.get(x); };
-  const done = new Set();
+  const done = new Map();
   /** 이름들이 자료 묶음 res에서 부르는 것 모두. 제 자료 없이 빌려 쓰는 묶음은 그 속의 이름까지 더한다. */
   const reach = (res, names) => {
     const all = new Set(names), todo = [...names];
@@ -164,15 +164,20 @@ export async function slim(L, doc, tick) {
       const n = todo.pop();
       for (const kind of ["XObject", "Pattern", "Font"]) {
         const x = entry(L, res, kind, n), d = x instanceof PDFStream ? x.dict : x instanceof PDFDict ? x : null;
-        if (!d || d.lookup(N.of("Resources"))) { if (x instanceof PDFStream) own(x); continue; }
+        if (!d || d.lookup(N.of("Resources"))) {
+          if (!(x instanceof PDFStream)) continue;
+          const lent = own(x); if (!lent) return null;   // 제 자료에 없어 쪽의 자료를 빌리는 이름
+          for (const m of lent) if (!all.has(m)) { all.add(m); todo.push(m); }
+          continue;
+        }
         const inner = x instanceof PDFStream ? [x] : (d.lookup(N.of("CharProcs"))?.entries?.() ?? []).map(([, r]) => cx.lookup(r)).filter((q) => q instanceof PDFStream);
         for (const q of inner) { if (q instanceof PDFStream && q.dict.get(N.of("Subtype")) === N.of("Image")) continue; const w = wordsOf(q); if (!w) return null; for (const m of w) if (!all.has(m)) { all.add(m); todo.push(m); } }
       }
     }
     return all;
   };
-  const cut = (res, names) => {   // 쓰는 것만 담은 사본. 뺄 것이 없으면 원래 것
-    const all = names && reach(res, names); if (!all) return res;
+  const cut = (res, all) => {   // 쓰는 것만 담은 사본. 뺄 것이 없으면 원래 것
+    if (!all) return res;
     let out = null;
     for (const kind of KINDS) {
       const d = res.lookup(N.of(kind)); if (!(d instanceof PDFDict)) continue;
@@ -181,20 +186,63 @@ export async function slim(L, doc, tick) {
     }
     return out ?? res;
   };
-  /** 제 자료를 가진 묶음(Form·무늬) */
-  const own = (x) => { if (done.has(x)) return; done.add(x); const r = x.dict.lookup(N.of("Resources")); if (r instanceof PDFDict) { const c = cut(r, wordsOf(x)); if (c !== r) x.dict.set(N.of("Resources"), c); } };
+  /** 제 자료를 가진 묶음(Form·무늬)을 줄인다. 돌려주는 값: 그 자료에 없는 이름들(알 수 없으면 null) */
+  const own = (x) => {
+    if (done.has(x)) return done.get(x); done.set(x, []);
+    const r = x.dict.lookup(N.of("Resources")); if (!(r instanceof PDFDict)) return [];
+    if (x.dict.get(N.of("Subtype")) === N.of("Image")) return [];
+    const w = wordsOf(x), all = w && reach(r, w), c = cut(r, all); if (c !== r) x.dict.set(N.of("Resources"), c);
+    const lent = all && [...all].filter((n) => ![...KINDS, "Font", "ColorSpace"].some((k) => entry(L, r, k, n))); done.set(x, lent); return lent;
+  };
   const looks = (d, n = 0) => { if (d instanceof PDFStream) own(d); else if (d instanceof PDFDict && n < 3) for (const [, v] of d.entries()) looks(cx.lookup(v), n + 1); };
   const pages = doc.getPages();
   for (const [i, p] of pages.entries()) {
     if (i % 40 === 39) await tick?.();
     const res = p.node.Resources(), t = contentOf(L, doc, p);
-    if (res instanceof PDFDict && t !== null) { const c = cut(res, wordsIn(t)); if (c !== res) p.node.set(N.of("Resources"), c); }
+    if (res instanceof PDFDict && t !== null) { const c = cut(res, reach(res, wordsIn(t))); if (c !== res) p.node.set(N.of("Resources"), c); }
     const an = p.node.lookup(N.of("Annots"));
     if (an instanceof PDFArray) for (let k = 0; k < an.size(); k++) { const a = an.lookup(k); if (a instanceof PDFDict) looks(a.lookup(N.of("AP"))); }
   }
 }
 
 // ───────── 쪽 옮겨 담기 ─────────
+/** 한 쪽 객체를 두 자리에 쓰는 문서: 한쪽만 고쳐도 둘 다 바뀌지 않게 따로 떼어 놓는다. */
+export function untwin(L, doc) {
+  const { PDFName: N, PDFDict, PDFArray, PDFRef } = L, cx = doc.context, seen = new Set();
+  const go = (d, n) => {
+    const k = d instanceof PDFDict && d.lookup(N.of("Kids")); if (!(k instanceof PDFArray) || n > 50) return;
+    k.asArray().forEach((r, i) => {
+      const c = cx.lookup(r); if (!(c instanceof PDFDict) || !(r instanceof PDFRef)) return;
+      if (c.get(N.of("Kids"))) return seen.has(String(r)) ? undefined : (seen.add(String(r)), go(c, n + 1));
+      if (seen.has(String(r))) k.set(i, cx.register(c.clone(cx))); else seen.add(String(r));
+    });
+  };
+  go(doc.catalog.lookup(N.of("Pages")), 0);
+}
+/** 쪽 번호표(i, ii, 1, 2 …)를 바뀐 쪽 차례에 맞춘다. olds: 새 쪽마다 원래 몇째 쪽이었는지(새로 들어온 쪽은 -1) */
+export function relabel(L, doc, olds) {
+  const { PDFName: N, PDFDict, PDFArray } = L, cx = doc.context, key = N.of("PageLabels"), root = doc.catalog.lookup(key), list = [];
+  if (!(root instanceof PDFDict)) return;
+  const go = (d, n) => { if (!(d instanceof PDFDict) || n > 30) return; const l = d.lookup(N.of("Nums")), k = d.lookup(N.of("Kids")); if (l instanceof PDFArray) for (let i = 0; i + 1 < l.size(); i += 2) { const v = l.lookup(i + 1); if (v instanceof PDFDict) list.push([l.lookup(i).asNumber(), v]); } if (k instanceof PDFArray) for (let i = 0; i < k.size(); i++) go(k.lookup(i), n + 1); };
+  go(root, 0); list.sort((a, b) => a[0] - b[0]);
+  const nums = []; let prev = null;
+  olds.forEach((o, i) => {
+    const at = o < 0 ? null : list.findLast((q) => q[0] <= o), no = at ? (at[1].lookup(N.of("St"))?.asNumber?.() ?? 1) + o - at[0] : i + 1, from = at?.[1] ?? null;
+    if (!prev || prev.from !== from || prev.no + 1 !== no) { const d = from ? from.clone(cx) : cx.obj({ S: "D" }); d.set(N.of("St"), cx.obj(no)); nums.push(cx.obj(i), d); }
+    prev = { from, no };
+  });
+  doc.catalog.set(key, cx.obj({ Nums: nums }));
+}
+/** 태그 나무의 객체들 */
+function tags(L, doc) {
+  const { PDFName: N, PDFDict, PDFArray, PDFRef } = L, cx = doc.context, refs = new Set(), todo = [doc.catalog.get(N.of("StructTreeRoot"))];
+  while (todo.length) {
+    const r = todo.pop(), d = cx.lookup(r); if (r instanceof PDFRef) { if (refs.has(r)) continue; }
+    if (d instanceof PDFArray) { if (r instanceof PDFRef) refs.add(r); todo.push(...d.asArray()); }
+    else if (d instanceof PDFDict && !/^\/(OBJR|MCR|Page|Annot)$/.test(String(d.get(N.of("Type"))))) { if (r instanceof PDFRef) refs.add(r); const k = d.get(N.of("K")); if (k) todo.push(k); }
+  }
+  return refs;
+}
 /** 원본 src의 쪽들(번호)을 out에 옮겨 담는다. 담지 않은 쪽은 링크나 메모가 가리켜도 들여오지 않고, 담은 쪽끼리의 링크는 이어진다. */
 export async function bringPages(L, out, src, nos) {
   const { PDFName: N, PDFDict, PDFArray, PDFNull, PDFPage, PDFObjectCopier } = L, cx = out.context;
@@ -202,11 +250,25 @@ export async function bringPages(L, out, src, nos) {
   const from = src.getPages(), copier = PDFObjectCopier.for(src.context, cx), refs = new Map(), made = [];
   from.forEach((p) => copier.traversedObjects.set(p.ref, PDFNull));
   for (const n of new Set(nos)) { const r = cx.nextRef(); refs.set(n, r); copier.traversedObjects.set(from[n].ref, r); }
+  // 단추나 링크가 가리켜도 다른 쪽의 입력 칸과 태그는 들여오지 않는다
+  for (const r of tags(L, src)) copier.traversedObjects.set(r, PDFNull);
+  const sx = src.context, near = new Set(), form = src.catalog.lookup(N.of("AcroForm"));
+  for (const n of nos) { const an = from[n].node.lookup(N.of("Annots")); if (an instanceof PDFArray) for (let u of an.asArray()) for (let k = 0; u && k < 40 && !near.has(u); k++) { near.add(u); u = sx.lookup(u)?.get?.(N.of("Parent")); } }
+  const far = (l, n) => { if (l instanceof PDFArray && n < 40) for (const r of l.asArray()) { if (r instanceof L.PDFRef && !near.has(r)) copier.traversedObjects.set(r, PDFNull); const d = sx.lookup(r); if (d instanceof PDFDict) far(d.lookup(N.of("Kids")), n + 1); } };
+  if (form instanceof PDFDict) far(form.lookup(N.of("Fields")), 0);
   const used = new Set();
   for (const n of nos) { const node = copier.copy(from[n].node), ref = used.has(n) ? cx.nextRef() : refs.get(n); used.add(n); cx.assign(ref, node); made.push(PDFPage.of(node, ref, out)); }
   // 꺼 둔 층(OCG)이 켜진 채로 보이지 않게 층 설정도 옮긴다
   const oc = N.of("OCProperties"), had = src.catalog.lookup(oc);
-  if (had && !out.catalog.get(oc)) out.catalog.set(oc, copier.copy(had));
+  if (had instanceof PDFDict && !out.catalog.get(oc)) out.catalog.set(oc, copier.copy(had));
+  else if (had instanceof PDFDict) {
+    const to = out.catalog.lookup(oc), more = copier.copy(had), D = N.of("D"), list = (d, k) => { let l = d?.lookup?.(N.of(k)); return l instanceof PDFArray ? l : null; };
+    const push = (d, k, l) => { if (!l.length || !d) return; let q = list(d, k); if (!q) d.set(N.of(k), (q = cx.obj([]))); const has = new Set(q.asArray().map(String)); for (const r of l) if (!has.has(String(r))) q.push(r); };
+    const shut = (d) => String(d?.lookup?.(N.of("BaseState"))) === "/OFF", a = to.lookup(D), b = cx.lookup(more.get(D)), all = list(more, "OCGs")?.asArray() ?? [];
+    const on = new Set((list(b, "ON")?.asArray() ?? []).map(String)), off = new Set((list(b, "OFF")?.asArray() ?? []).map(String)), dark = all.filter((r) => off.has(String(r)) || (shut(b) && !on.has(String(r)))), dim = new Set(dark.map(String));
+    push(to, "OCGs", all); push(a, "OFF", dark); if (shut(a)) push(a, "ON", all.filter((r) => !dim.has(String(r))));
+    for (const k of ["Order", "Locked", "RBGroups", "AS"]) push(a, k, list(b, k)?.asArray() ?? []);
+  }
   // 한 이름 아래 묶인 입력 칸: 담지 않은 쪽의 칸을 뺀다
   const mine = new Set(); let names = null;
   const each = (f) => { for (const p of made) { const an = p.node.lookup(N.of("Annots")); if (an instanceof PDFArray) for (let i = 0; i < an.size(); i++) { const a = an.lookup(i); if (a instanceof PDFDict) f(a, an.get(i)); } } };
@@ -218,11 +280,31 @@ export async function bringPages(L, out, src, nos) {
     if (hold) { let d = hold[0].lookup(N.of(hold[1])); if (d && !(d instanceof PDFArray)) { names ??= destNames(L, src); d = names.get(d.decodeText?.() ?? String(d).slice(1)); if (d instanceof PDFDict) d = d.lookup(N.of("D")); if (d instanceof PDFArray) hold[0].set(N.of(hold[1]), copier.copy(d)); } }
     const lost = (d) => d instanceof PDFArray && d.size() && d.get(0) === PDFNull;
     if (lost(a.lookup(N.of("Dest")))) a.delete(N.of("Dest"));
-    const act = a.lookup(N.of("A")); if (act instanceof PDFDict && lost(act.lookup(N.of("D")))) a.delete(N.of("A"));
+    const act = a.lookup(N.of("A"));
+    if (act instanceof PDFDict) { act.delete(N.of("SD")); const fl = act.lookup(N.of("Fields")); if (fl instanceof PDFArray) { const l = fl.asArray().filter((r) => r !== PDFNull); if (l.length) act.set(N.of("Fields"), cx.obj(l)); else a.delete(N.of("A")); } if (lost(act.lookup(N.of("D")))) a.delete(N.of("A")); }
     a.delete(N.of("StructParent"));
   });
+  // 입력 칸이 다른 리더에서도 쓰이게 양식에 이어 준다
+  const tops = new Map();
+  each((a, r) => { if (String(a.get(N.of("Subtype"))) !== "/Widget") return; let u = r, d = a; for (let n = 0; n < 40; n++) { const up = d.get(N.of("Parent")), q = cx.lookup(up); if (!(q instanceof PDFDict)) break; u = up; d = q; } if (u instanceof L.PDFRef && d.get(N.of("T"))) tops.set(String(u), [u, d]); });
+  if (tops.size && form instanceof PDFDict) {
+    const key = N.of("AcroForm"); let to = out.catalog.lookup(key); if (!(to instanceof PDFDict)) out.catalog.set(key, (to = cx.obj({})));
+    let fields = to.lookup(N.of("Fields")); if (!(fields instanceof PDFArray)) to.set(N.of("Fields"), (fields = cx.obj([])));
+    const nameOf = (d) => d?.lookup?.(N.of("T"))?.decodeText?.(), taken = new Set(fields.asArray().map((r) => nameOf(cx.lookup(r)))), has = new Set(fields.asArray().map(String));
+    for (const [k, [r, d]] of tops) if (!has.has(k)) { const t = nameOf(d) ?? ""; let q = t; for (let i = 2; taken.has(q); i++) q = `${t}_${i}`; if (q !== t) d.set(N.of("T"), L.PDFHexString.fromText(q)); taken.add(q); fields.push(r); dullValue(L, d); }
+    const dr = form.get(N.of("DR")) && cx.lookup(copier.copy(form.lookup(N.of("DR")))), mine = to.lookup(N.of("DR"));
+    if (dr && !mine) to.set(N.of("DR"), dr); else if (dr instanceof PDFDict && mine instanceof PDFDict) for (const [k, v] of dr.entries()) { const x = mine.lookup(k), y = cx.lookup(v); if (!x) mine.set(k, v); else if (x instanceof PDFDict && y instanceof PDFDict) for (const [n, w] of y.entries()) if (!x.get(n)) x.set(n, w); }
+    for (const k of ["DA", "Q", "NeedAppearances"]) if (form.get(N.of(k)) && !to.get(N.of(k))) to.set(N.of(k), copier.copy(form.lookup(N.of(k))));
+  }
   for (const p of made) for (const k of ["B", "StructParents"]) p.node.delete(N.of(k));
   return made;
+}
+
+/** 고른 칸이 지운 쪽에 있던 라디오 단추: 묶음에 남은 값도 뺀다. */
+function dullValue(L, d) {
+  const { PDFName: N, PDFDict, PDFArray } = L, v = d.lookup(N.of("V")), k = d.lookup(N.of("Kids"));
+  if (!(v instanceof N) || String(v) === "/Off" || !(k instanceof PDFArray)) return;
+  if (!k.asArray().some((r) => { const n = d.context.lookup(r)?.lookup?.(N.of("AP"))?.lookup?.(N.of("N")); return !(n instanceof PDFDict) || n.get(v); })) for (const q of ["V", "DV"]) d.delete(N.of(q));
 }
 
 // ───────── 지운 쪽·고친 글의 자취 ─────────
@@ -239,11 +321,12 @@ export function dropPages(L, doc, gone, kept) {
     const d = cx.lookup(r), k = d instanceof PDFDict && d.lookup(N.of("Kids")); if (!(k instanceof PDFArray) || n > 40) return true;
     const rest = k.asArray().filter((q) => alive(q, n + 1)); if (rest.length === k.size()) return true;
     if (!rest.length) { if (r instanceof PDFRef) { dead.add(String(r)); refs.push(r); } return false; }
-    d.set(N.of("Kids"), cx.obj(rest)); return true;
+    d.set(N.of("Kids"), cx.obj(rest)); dullValue(L, d); return true;
   };
   if (form instanceof PDFDict) for (const key of ["Fields", "CO"]) { const l = form.lookup(N.of(key)); if (l instanceof PDFArray) form.set(N.of(key), cx.obj(l.asArray().filter((r) => alive(r)))); }
   // 태그는 지운 쪽의 글을 담고 있으므로 통째로 뺀다. 책갈피가 태그를 가리키는 것도 끊는다.
-  const cat = doc.catalog, root = cat.get(N.of("StructTreeRoot")); if (root instanceof PDFRef) refs.push(root);
+  const cat = doc.catalog;
+  for (const r of tags(L, doc)) cx.delete(r);
   cat.delete(N.of("StructTreeRoot")); cat.delete(N.of("MarkInfo"));
   const names = destNames(L, doc);
   const lost = (d) => { const to = target(L, d, names); return !!to && dead.has(String(to)); };
@@ -263,7 +346,22 @@ export function dropPages(L, doc, gone, kept) {
     return shown;
   };
   const ol = cat.lookup(N.of("Outlines")); if (ol instanceof PDFDict && ol.get(N.of("First"))) { const n = prune(ol); if (n) ol.set(N.of("Count"), cx.obj(n)); else cat.delete(N.of("Outlines")); }
+  for (const p of kept) {   // 남은 쪽에서 지운 쪽으로 가던 링크
+    const an = p.node.lookup(N.of("Annots")); if (!(an instanceof PDFArray)) continue;
+    for (let i = 0; i < an.size(); i++) { const a = an.lookup(i); if (!(a instanceof PDFDict)) continue; a.lookup(N.of("A"))?.delete?.(N.of("SD")); if (lost(a)) { a.delete(N.of("Dest")); a.delete(N.of("A")); } }
+  }
+  const dying = new Set([...names].filter(([, d]) => { const to = d instanceof PDFDict ? d.lookup(N.of("D")) : d; return to instanceof PDFArray && dead.has(String(to.get(0))); }).map(([k]) => k));
+  if (dying.size) dropNames(L, doc, dying);
   return refs;
+}
+/** 이름 목적지 표에서 이름들을 뺀다. */
+function dropNames(L, doc, set) {
+  const { PDFName: N, PDFDict, PDFArray } = L, str = (x) => x?.decodeText?.() ?? String(x), nm = doc.catalog.lookup(N.of("Names")), old = doc.catalog.lookup(N.of("Dests")), list = [];
+  if (old instanceof PDFDict) for (const [k] of old.entries()) if (set.has(k.decodeText?.() ?? String(k).slice(1))) old.delete(k);
+  if (!(nm instanceof PDFDict) || !nm.get(N.of("Dests"))) return;
+  const go = (d, n) => { if (!(d instanceof PDFDict) || n > 30) return; const l = d.lookup(N.of("Names")), k = d.lookup(N.of("Kids")); if (l instanceof PDFArray) for (let i = 0; i + 1 < l.size(); i += 2) if (!set.has(str(l.lookup(i)))) list.push(l.get(i), l.get(i + 1)); if (k instanceof PDFArray) for (let i = 0; i < k.size(); i++) go(k.lookup(i), n + 1); };
+  go(nm.lookup(N.of("Dests")), 0);
+  if (list.length) nm.set(N.of("Dests"), doc.context.obj({ Names: list })); else nm.delete(N.of("Dests"));
 }
 /** 이름으로 적힌 목적지 표: 이름 → 목적지 */
 function destNames(L, doc) {
@@ -281,52 +379,90 @@ function target(L, d, names) {
   if (to instanceof PDFDict) to = to.lookup(N.of("D"));
   return to instanceof PDFArray ? to.get(0) : null;
 }
-const squash = (t) => (t ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
-/** 고치기 전 글이 섞여 있는지 보는 자. edits: [{ was, now }]. 새 글에도 있는 토막은 세지 않는다. */
+const squash = (t) => (t ?? "").normalize("NFKC").replace(/[\s\p{Cc}\p{Cf}\-_]+/gu, "").toLowerCase();   // 빈칸을 제어 문자로 적는 글꼴도 있다
+/**
+ * 고치기 전 글이 섞여 있는지 보는 자. edits: [{ was, now }]
+ * copy(t): 옛 글을 옮겨 적은 글인가(지워도 된다). near(t): 옛 글과 제법 겹치는가(지우지 않고 알린다). bit(t): 조각이라도 겹치는가. part(t): 조각이 겹치거나 옛 글의 일부인가(보이지 않는 이름표에만 쓴다).
+ */
 export function traces(edits) {
-  const K = 6, bits = new Set(), short = [];
+  const K = 6, bits = new Set(), short = [], list = [];
   for (const e of edits) {
-    const was = squash(e.was), now = squash(e.now);
+    const was = squash(e.was), now = squash(e.now); if (!was || was === now) continue;
+    let a = 0, b = 0; while (a < was.length && was[a] === now[a]) a++; while (b < was.length - a && b < now.length - a && was.at(-1 - b) === now.at(-1 - b)) b++;
+    list.push({ was, now, a, b: was.length - b });   // [a, b): 새 글에 없는 부분
     if (was.length < K) { if (was.length > 2 && !now.includes(was)) short.push(was); continue; }
-    for (let i = 0; i + K <= was.length; i++) { const b = was.slice(i, i + K); if (!now.includes(b)) bits.add(b); }
+    for (let i = 0; i + K <= was.length; i++) { const q = was.slice(i, i + K); if (!now.includes(q)) bits.add(q); }
   }
-  return (t) => { const c = squash(t); if (short.some((q) => c.includes(q))) return true; for (let i = 0; i + K <= c.length; i++) if (bits.has(c.slice(i, i + K))) return true; return false; };
+  const bit = (c) => { if (short.some((q) => c.includes(q))) return true; for (let i = 0; i + K <= c.length; i++) if (bits.has(c.slice(i, i + K))) return true; return false; };
+  /** 가장 길게 겹치는 토막들 가운데 달라진 부분에 걸친 것 */
+  const weigh = (c) => {
+    let best = 0;   // 0 상관없음, 1 겹침, 2 옮겨 적음
+    if (c.length < 2) return 0;
+    for (const { was, a, b } of list) {
+      if (c === was) return 2; if (b <= a) continue;
+      for (let i = 0; i < was.length; i++) {
+        let n = 0, at = -1; while (i + n < was.length && (at = c.indexOf(was.slice(i, i + n + 1))) >= 0) n++;
+        const end = i + n, over = Math.min(end, b) - Math.max(i, a); if (over < 1) continue;
+        const cut = was.slice(Math.max(i, a), Math.min(end, b)), whole = i <= a && end >= b;
+        if (n >= Math.min(K, was.length) && (n >= 0.6 * c.length || n >= 0.6 * was.length || (whole && b - a >= 6))) return 2;
+        if (n >= 8 || (whole && b - a >= 4) || /\d{4}/.test(cut)) best = 1;
+        if (end >= was.length) break;
+      }
+    }
+    return best;
+  };
+  // 새 글에 없는 낱말(숫자가 든 말, 여섯 글자 이상, 한글 세 글자 이상)
+  const split = (t) => (t ?? "").normalize("NFKC").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean), telling = new Set(edits.flatMap((e) => { const now = new Set(split(e.now)); return split(e.was).filter((w) => !now.has(w) && (/\p{N}/u.test(w) ? w.length > 2 : w.length >= (/[가-힣]/.test(w) ? 3 : 6))); }));
+  const memo = new Map(), of = (t) => { const c = squash(t); if (!memo.has(c)) memo.set(c, weigh(c.slice(0, 20000)) || (split(t).some((w) => telling.has(w)) ? 1 : 0)); return memo.get(c); };
+  return { copy: (t) => of(t) === 2, near: (t) => of(t) === 1, bit: (t) => bit(squash(t)), part: (t) => { const c = squash(t); return bit(c) || (c.length > 1 && list.some((e) => e.was.includes(c) && !e.now.includes(c))); } };
 }
 /**
  * 고친 줄의 옛 글을 옮겨 적은 메모(형광펜에 딸린 글 따위)에서 그 글을 지운다. 칠한 자리와 그림은 남긴다.
- * @returns { n: 글을 지운 메모 수, refs: 통째로 뺀 메모(글 자체가 보이는 글상자) }
+ * under(네모): 그 자리의 글이 고쳐져 사라졌는가. 사라진 글에 걸려 있던 바깥 링크는 뺀다.
+ * @returns { n: 글을 지운 메모 수, near: 일부만 겹쳐 그대로 둔 메모 수, links: 뺀 링크 수, refs: 통째로 뺀 것 }
  */
-export function scrubNotes(L, doc, page, had) {
-  const { PDFName: N, PDFDict, PDFArray, PDFRef } = L, cx = doc.context, an = page.node.lookup(N.of("Annots")), refs = []; let n = 0;
-  if (!(an instanceof PDFArray)) return { n, refs };
-  const read = (x) => (x?.decodeText ? x.decodeText() : x?.dict ? new TextDecoder().decode(bytesOf(streamText(L, x) ?? "")).replace(/<[^>]*>/g, "") : "");
+export function scrubNotes(L, doc, page, had, under) {
+  const { PDFName: N, PDFDict, PDFArray, PDFRef } = L, cx = doc.context, an = page.node.lookup(N.of("Annots")), refs = [], sum = { n: 0, near: 0, links: 0, refs };
+  if (!(an instanceof PDFArray)) return sum;
+  const read = (x) => (x?.decodeText ? x.decodeText() : x?.dict ? new TextDecoder().decode(bytesOf(streamText(L, x) ?? "")) : "").replace(/<[^>]*>/g, "");
   const keep = [];
   for (const r of an.asArray()) {
     const a = cx.lookup(r), sub = a instanceof PDFDict ? String(a.get(N.of("Subtype"))) : "";
     if (!sub || sub === "/Widget") { keep.push(r); continue; }
-    let hit = false;
-    for (const d of [a, a.lookup(N.of("Popup"))]) if (d instanceof PDFDict) for (const k of ["Contents", "RC", "Subj", "OverlayText"]) if (had(read(d.lookup(N.of(k))).replace(/<[^>]*>/g, ""))) { d.delete(N.of(k)); hit = true; }
-    if (hit) n++;
+    if (sub === "/Link") {
+      const act = a.lookup(N.of("A")), kind = act instanceof PDFDict ? String(act.get(N.of("S"))) : "", box = a.lookup(N.of("Rect"));
+      if (kind && !/^\/(GoTo|Named)$/.test(kind) && box instanceof PDFArray && under?.(box.asArray().map((v) => cx.lookup(v)?.asNumber?.() ?? 0))) { sum.links++; if (r instanceof PDFRef) refs.push(r); } else keep.push(r);
+      continue;
+    }
+    let hit = false, close = false;
+    for (const d of [a, a.lookup(N.of("Popup"))]) if (d instanceof PDFDict) for (const k of ["Contents", "RC", "Subj", "OverlayText"]) { const t = read(d.lookup(N.of(k))); if (had.copy(t)) { d.delete(N.of(k)); hit = true; } else if (had.near(t)) close = true; }
+    if (hit) sum.n++; else if (close) sum.near++;
     if (hit && sub === "/FreeText") { if (r instanceof PDFRef) refs.push(r); } else keep.push(r);
   }
   if (keep.length !== an.size()) page.node.set(N.of("Annots"), cx.obj(keep));
-  return { n, refs };
+  return sum;
 }
-/** 문서 정보와 책갈피에 옮겨 적힌 옛 글. 책갈피 이름이 고친 줄과 같으면 새 글로 바꾼다. 돌려주는 값: 옛 글이 남은 책갈피 수 */
+/** 문서 정보·책갈피·목적지 이름에 옮겨 적힌 옛 글. 책갈피 이름이 고친 줄과 같으면 새 글로 바꾼다. 돌려주는 값: { near: 일부만 겹쳐 그대로 둔 책갈피·문서 정보 수, info: 지운 문서 정보 수 } */
 export function scrubDoc(L, doc, edits, had) {
-  const { PDFName: N, PDFDict, PDFStream, PDFHexString } = L, cx = doc.context, info = cx.lookup(cx.trailerInfo.Info), cat = doc.catalog;
-  if (info instanceof PDFDict) for (const [k, v] of info.entries()) if (had(cx.lookup(v)?.decodeText?.() ?? "")) info.delete(k);
+  const { PDFName: N, PDFDict, PDFStream, PDFHexString } = L, cx = doc.context, info = cx.lookup(cx.trailerInfo.Info), cat = doc.catalog, sum = { near: 0, info: 0 };
+  if (info instanceof PDFDict) for (const [k, v] of info.entries()) { const t = cx.lookup(v)?.decodeText?.() ?? ""; if (had.copy(t)) { info.delete(k); sum.info++; } else if (had.near(t)) sum.near++; }
   const xmp = cat.lookup(N.of("Metadata"));
-  if (xmp instanceof PDFStream) { const t = streamText(L, xmp); if (t === null || had(new TextDecoder().decode(bytesOf(t)).replace(/<[^>]*>/g, "\n"))) cat.delete(N.of("Metadata")); }
-  let rest = 0; const seen = new Set(), todo = [cat.lookup(N.of("Outlines"))];
+  if (xmp instanceof PDFStream) { const t = streamText(L, xmp); if (t === null || new TextDecoder().decode(bytesOf(t)).replace(/<[^>]*>/g, "\n").split("\n").some((q) => had.copy(q))) cat.delete(N.of("Metadata")); }
+  const names = destNames(L, doc), bad = new Set([...names.keys()].filter((k) => { let t = k; try { t = decodeURIComponent(k); } catch {} return had.part(t); }));
+  if (bad.size) {   // 제목을 그대로 이름으로 쓴 목적지: 가리키던 곳에 자리를 바로 적고 이름은 뺀다
+    const fix = (d, key) => { const v = d.lookup(N.of(key)), k = v && (v.decodeText?.() ?? (v instanceof N ? String(v).slice(1) : null)); if (!bad.has(k)) return; let to = names.get(k); if (to instanceof PDFDict) to = to.lookup(N.of("D")); if (to) d.set(N.of(key), to); };
+    for (const [, x] of cx.enumerateIndirectObjects()) if (x instanceof PDFDict) { if (x.get(N.of("Dest"))) fix(x, "Dest"); for (const a of [x, x.lookup(N.of("A"))]) if (a instanceof PDFDict && String(a.get(N.of("S"))) === "/GoTo") fix(a, "D"); }
+    dropNames(L, doc, bad);
+  }
+  const seen = new Set(), todo = [cat.lookup(N.of("Outlines"))];
   while (todo.length) {
     const d = todo.pop(); if (!(d instanceof PDFDict) || seen.has(d)) continue; seen.add(d);
     todo.push(d.lookup(N.of("First")), d.lookup(N.of("Next")));
-    const t = d.lookup(N.of("Title"))?.decodeText?.(); if (!t || !had(t)) continue;
-    const e = edits.find((q) => squash(q.was) === squash(t) && q.now.trim());
-    if (e) d.set(N.of("Title"), PDFHexString.fromText(e.now.replace(/\s+/g, " ").trim())); else rest++;
+    const t = d.lookup(N.of("Title"))?.decodeText?.(); if (!t) continue;
+    const e = edits.find((q) => squash(q.was) && squash(q.was) === squash(t) && q.now.trim());
+    if (e) d.set(N.of("Title"), PDFHexString.fromText(e.now.replace(/\s+/g, " ").trim())); else if (had.copy(t) || had.near(t)) sum.near++;
   }
-  return rest;
+  return sum;
 }
 
 /** 양식의 옛 사본(XFA)을 뺀다: 지운 쪽의 입력값까지 통째로 들어 있다. 보통 양식 칸은 그대로 남는다. */
@@ -407,8 +543,8 @@ export function stripText(L, doc, page, boxes, had) {
   if (!n) return { n: 0, hidden: false };
   const SAID = ["ActualText", "Alt", "E"], say = (b) => L.PDFHexString.of(hex(b).slice(1, -1)).decodeText();
   for (const k of had ? tags : []) {
-    if (k.t === "name") { const d = entry(L, res, "Properties", k.v); if (d instanceof PDFDict) for (const q of SAID) if (had(d.lookup(N.of(q))?.decodeText?.() ?? "")) d.delete(N.of(q)); }
-    else if (k.t === "dict" && !k.cut) { let old = false; for (const { args: a } of ops(k.v.slice(2, -2) + " X")) a.forEach((x, i) => { if (x.t === "name" && SAID.includes(x.v) && a[i + 1]?.t === "str" && had(say(a[i + 1].v))) old = true; }); if (old) cuts.push([k.a, k.a + k.v.length, "<<>>"]); }
+    if (k.t === "name") { const d = entry(L, res, "Properties", k.v); if (d instanceof PDFDict) for (const q of SAID) if (had.bit(d.lookup(N.of(q))?.decodeText?.() ?? "")) d.delete(N.of(q)); }
+    else if (k.t === "dict" && !k.cut) { let old = false; for (const { args: a } of ops(k.v.slice(2, -2) + " X")) a.forEach((x, i) => { if (x.t === "name" && SAID.includes(x.v) && a[i + 1]?.t === "str" && had.bit(say(a[i + 1].v))) old = true; }); if (old) cuts.push([k.a, k.a + k.v.length, "<<>>"]); }
   }
   let out = "", at = 0;
   for (const [a, b, t] of cuts.sort((x, y) => x[0] - y[0])) { out += s.slice(at, a) + t; at = b; }
@@ -423,11 +559,11 @@ export function stripText(L, doc, page, boxes, had) {
     }
     if (!ink && under.some((q) => !q.see)) hidden = true;
   }
-  forget(L, doc, page);
+  forget(L, doc, page, had);
   return { n, hidden };
 }
 /** 쪽에 딸린 사본(작은 그림, 태그에 따로 적힌 글)에 옛 글이 남지 않게 한다. */
-function forget(L, doc, page) {
+function forget(L, doc, page, had) {
   const { PDFName: N, PDFDict } = L;
   for (const k of ["Thumb", "PieceInfo", "Metadata"]) page.node.delete(N.of(k));
   const me = String(page.ref), pg = N.of("Pg"), { PDFArray } = L;
@@ -440,15 +576,15 @@ function forget(L, doc, page) {
     for (let u = x.lookup(N.of("P")), n = 0; u instanceof PDFDict && n < 60; u = u.lookup(N.of("P")), n++) { const v = u.get(pg); if (v) return String(v) === me; }
     return true;
   };
-  for (const [, x] of doc.context.enumerateIndirectObjects()) if (x instanceof PDFDict && x.get(N.of("S")) && x.get(N.of("P")) && ["ActualText", "Alt", "E", "T"].some((k) => x.get(N.of(k))) && mine(x)) for (const k of ["ActualText", "Alt", "E", "T"]) x.delete(N.of(k));
+  for (const [, x] of doc.context.enumerateIndirectObjects()) if (x instanceof PDFDict && x.get(N.of("S")) && x.get(N.of("P")) && ["ActualText", "Alt", "E", "T"].some((k) => x.get(N.of(k))) && mine(x)) for (const k of ["ActualText", "Alt", "E", "T"]) if (!had || k === "ActualText" || k === "E" || had.bit(x.lookup(N.of(k))?.decodeText?.() ?? "")) x.delete(N.of(k));   // 손대지 않은 그림의 설명(Alt)은 남긴다
 }
 /** 쪽의 원래 내용(글·그림)을 모두 버리고 빈 쪽으로 만든다. 새 그림을 넣기 전에 부른다. 링크·메모·입력 칸은 남는다(옛 글을 옮겨 적은 메모는 scrubNotes가 다룬다). */
-export function emptyPage(L, doc, page) {
+export function emptyPage(L, doc, page, had) {
   const { PDFName: N } = L, cx = doc.context;
   page.node.set(N.of("Contents"), cx.register(cx.stream("")));
   page.node.set(N.of("Resources"), cx.obj({}));
   for (const k of ["Group", "B", "AA"]) page.node.delete(N.of(k));
-  forget(L, doc, page);
+  forget(L, doc, page, had);
 }
 
 /**

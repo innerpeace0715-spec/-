@@ -285,11 +285,16 @@ export function installMemo(o) {
     };
   }
   // 다른 창(탭)에서 메모가 바뀌었을 때
+  let making = false, late = false;   // 한글 조합 중에 내용을 갈아 끼우면 조합하던 글자가 갈라진다: 끝난 뒤로 미룬다
+  ed.addEventListener("compositionstart", () => (making = true));
+  ed.addEventListener("compositionend", () => { making = false; if (late) { late = false; setTimeout(sync); } });
   async function sync() {
     if (!loaded) return;
     await loaded;
+    if (making) { late = true; return; }
     if (dirty || timer) return;
     try { await read(); } catch { return; }
+    if (making) { late = true; if (all.some((x) => x.id === cur?.id)) all[all.findIndex((x) => x.id === cur.id)] = cur; return; }
     const m = all.find((x) => x.id === cur?.id);
     if (dirty) { if (m) { all[all.indexOf(m)] = cur; } return; }
     if (m && m.html !== cur.html) { const back = stay(); show(m, true); back(); } else if (m) cur = m; else if (cur?.html) show(all[0] ?? fresh(), true);
@@ -352,7 +357,7 @@ export function installMemo(o) {
     if (html) d.append(clean(html));
     const onlyPic = pic && !d.querySelector("img, table") && (!d.textContent.replaceAll(NOPIC, "").trim() || (!text.trim() && !new DOMParser().parseFromString(html, "text/html").body.textContent.trim()));   // 한글·Word에서 그림만 복사하면 글에는 파일 주소뿐이다
     if (html && !onlyPic) {
-      const rich = d.querySelector("table, ul, ol, b, i, u, s, sup, sub") || d.querySelector("img");
+      const rich = d.querySelector("table, ul, ol, b, i, u, s, sup, sub") || d.querySelector("img") || /<math[\s>]|mwe-math/i.test(html);   // 수식은 줄글로 받으면 조각마다 줄이 갈린다
       if (rich && (d.textContent.trim() || d.querySelector("img"))) { if (d.lastElementChild?.tagName === "TABLE" && d.lastElementChild === d.lastChild) d.append(el("div", {}, el("br"))); insertHtml(d.innerHTML); return true; }   // 표 뒤에 이어 쓸 줄을 둔다
       if (d.textContent.trim() && (!text.trim() || d.textContent.includes(NOPIC))) { insertText(toText(d).replace(/\n$/, "")); return true; }
     }

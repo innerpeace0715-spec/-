@@ -51,12 +51,12 @@ async function hash(R, pw, salt, extra) {
   return k.slice(0, 32);
 }
 
-/** 암호로 문서 열쇠를 구한다. 암호가 맞지 않으면 null. */
+/** 암호로 문서 열쇠를 구한다: { key, owner: 주인 암호로 열었는가 }. 암호가 맞지 않으면 null. */
 async function docKey({ R, O, U, OE, UE, P, id, bits, meta }, password) {
   if (R >= 5) {
-    const pw = new TextEncoder().encode(password.normalize("NFKC")).subarray(0, 127), none = new Uint8Array(0), u = U.subarray(0, 48), zero = new Uint8Array(16);
-    if (same(await hash(R, pw, U.subarray(32, 40), none), U.subarray(0, 32))) return bare(await hash(R, pw, U.subarray(40, 48), none), zero, UE.subarray(0, 32));
-    if (same(await hash(R, pw, O.subarray(32, 40), u), O.subarray(0, 32))) return bare(await hash(R, pw, O.subarray(40, 48), u), zero, OE.subarray(0, 32));
+    const pw = new TextEncoder().encode(password).subarray(0, 127), none = new Uint8Array(0), u = U.subarray(0, 48), zero = new Uint8Array(16);
+    if (pw.length && same(await hash(R, pw, O.subarray(32, 40), u), O.subarray(0, 32))) return { key: await bare(await hash(R, pw, O.subarray(40, 48), u), zero, OE.subarray(0, 32)), owner: true };
+    if (same(await hash(R, pw, U.subarray(32, 40), none), U.subarray(0, 32))) return { key: await bare(await hash(R, pw, U.subarray(40, 48), none), zero, UE.subarray(0, 32)), owner: false };
     return null;
   }
   const n = R === 2 ? 5 : bits / 8, pad = (b) => cat(b, PAD).subarray(0, 32), more = (k, times) => { for (let i = 0; i < times; i++) k = md5(k.subarray(0, n)); return k.subarray(0, n); };
@@ -67,18 +67,30 @@ async function docKey({ R, O, U, OE, UE, P, id, bits, meta }, password) {
     let c = md5(cat(PAD, id)); for (let i = 0; i < 20; i++) c = rc4(twist(k, i), c);
     return same(c, U.subarray(0, 16)) ? k : null;
   };
-  const raw = Uint8Array.from(password, (c) => c.charCodeAt(0) & 255), k = user(raw); if (k) return k;
+  const raw = Uint8Array.from(password, (c) => c.charCodeAt(0) & 255), mine = user(raw);
   const ok = more(md5(pad(raw)), R > 2 ? 50 : 0); let o = O.subarray(0, 32);
   for (let i = R > 2 ? 19 : 0; i >= 0; i--) o = rc4(twist(ok, i), o);
-  return user(o);
+  const key = raw.length ? user(o) : null;
+  return key ? { key, owner: true } : mine && { key: mine, owner: false };
 }
 
-/** 암호가 걸린 PDF를 푼 문서. 풀 수 없으면 오류를 낸다. */
+/** 암호가 걸린 PDF를 푼 문서. 풀 수 없으면 오류를 내고, 주인 암호 없이 연 문서가 편집을 막아 두었으면 Shut 오류를 낸다. */
+export class Shut extends Error {}
 export async function openLocked(L, bytes, password = "") {
-  const { PDFName: N, PDFDict, PDFArray, PDFRawStream, PDFHexString, PDFString } = L, END = [...new TextEncoder().encode("endobj")];
+  const { PDFName: N, PDFDict, PDFArray, PDFRawStream, PDFHexString, PDFString } = L, END = [...new TextEncoder().encode("endobj")], TAIL = [...new TextEncoder().encode("endstream")];
   const text = (x) => x instanceof PDFString || x instanceof PDFHexString, type = (d) => String(d.lookup(N.of("Type")));
+  let known = null, aesed = false;
   const parse = async (open) => {
     const q = L.PDFParser.forBytesWithOptions(bytes, 500, false, false);
+    // 길이를 따로 적어 둔(/Length 5 0 R) 스트림: 끝말을 찾아 재면 암호문 끝의 0x0D를 줄바꿈으로 보고 잘라 낸다. 적힌 길이를 쓴다.
+    const find = q.findEndOfStreamFallback, dict = q.parseDict; let last = null;
+    q.parseDict = function () { return (last = dict.call(this)); };
+    q.findEndOfStreamFallback = function (from) {
+      const a = this.bytes.offset(), len = known?.lookup(last?.get(N.of("Length")))?.asNumber?.();
+      if (len >= 0 && a + len <= bytes.length) { this.bytes.moveTo(a + len); this.skipWhitespaceAndComments(); if (this.matchKeyword(TAIL)) return a + len; this.bytes.moveTo(a); }
+      const b = find.call(this, from), short = (16 - ((b - a) % 16)) % 16;
+      return aesed && short <= 2 && /^[\r\n]*$/.test(String.fromCharCode(...bytes.subarray(b, b + short))) ? b + short : b;
+    };
     q.parseIndirectObject = async function () {
       const ref = this.parseIndirectObjectHeader(); this.skipWhitespaceAndComments();
       const o = this.parseObject(); this.skipWhitespaceAndComments(); this.matchKeyword(END);
@@ -90,17 +102,20 @@ export async function openLocked(L, bytes, password = "") {
     };
     return q.parseDocument();
   };
-  const cx = await parse(null), lock = cx.trailerInfo.Encrypt, e = cx.lookup(lock); if (!(e instanceof PDFDict)) throw new Error("암호 정보");
+  const cx = await parse(null); known = cx; const lock = cx.trailerInfo.Encrypt, e = cx.lookup(lock); if (!(e instanceof PDFDict)) throw new Error("암호 정보");
   const num = (k, d) => e.lookup(N.of(k))?.asNumber?.() ?? d, raw = (k) => e.lookup(N.of(k))?.asBytes?.() ?? new Uint8Array(0);
   const V = num("V", 0), R = num("R", 2); if (String(e.lookup(N.of("Filter"))) !== "/Standard" || ![1, 2, 4, 5].includes(V)) throw new Error("모르는 암호 방식");
   const ids = cx.lookup(cx.trailerInfo.ID), meta = String(e.lookup(N.of("EncryptMetadata"))) !== "false";
-  const key = await docKey({ R, O: raw("O"), U: raw("U"), OE: raw("OE"), UE: raw("UE"), P: num("P", 0) | 0, id: ids instanceof PDFArray ? ids.lookup(0)?.asBytes?.() ?? new Uint8Array(0) : new Uint8Array(0), bits: V === 1 ? 40 : V === 4 ? 128 : num("Length", 40), meta }, password);
-  if (!key) throw new Error("암호가 다름");
+  const lockInfo = { R, O: raw("O"), U: raw("U"), OE: raw("OE"), UE: raw("UE"), P: num("P", 0) | 0, id: ids instanceof PDFArray ? ids.lookup(0)?.asBytes?.() ?? new Uint8Array(0) : new Uint8Array(0), bits: V === 1 ? 40 : V === 4 ? 128 : num("Length", 40), meta };
+  const got = (await docKey(lockInfo, password)) ?? (await docKey(lockInfo, password.normalize("NFKC")));
+  if (!got) throw new Error("암호가 다름");
+  if (!got.owner && !(lockInfo.P & 8)) throw new Shut();
+  const { key } = got;
   const way = (name) => {   // 글자열과 스트림에 쓴 방식
     if (V < 4) return "V2"; if (!name || name === "/Identity") return "None";
     return String(e.lookup(N.of("CF"))?.lookup?.(N.of(name.slice(1)))?.lookup(N.of("CFM")) ?? "/None").slice(1);
   };
-  const nameOf = (k) => { const v = e.lookup(N.of(k)); return v ? String(v) : ""; }, forText = way(nameOf("StrF")), forData = way(nameOf("StmF")), big = V === 5 ? await aesKey(key, "decrypt") : null;
+  const nameOf = (k) => { const v = e.lookup(N.of(k)); return v ? String(v) : ""; }, forText = way(nameOf("StrF")), forData = way(nameOf("StmF")), big = V === 5 ? await aesKey(key, "decrypt") : null; aesed = forData.startsWith("AES");
   const undo = async (how, data, ref) => {
     if (how === "None" || !data.length) return data;
     if (how === "AESV3") return aes(key, data, big);

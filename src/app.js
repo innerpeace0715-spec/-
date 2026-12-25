@@ -310,7 +310,7 @@ async function openPath(path) {
     if ($("toast").textContent === "여는 중…") $("toast").hidden = true;
     if (!PEEK) remember(path);
   } catch (e) {
-    if (e instanceof Stale) return;
+    if (e instanceof Stale || seq !== openSeq) return;
     $("toast").hidden = true;
     const msg = String(e?.message ?? e);
     if (PEEK || !S.kind) showInfo(name, path, info, msg);
@@ -574,7 +574,7 @@ async function openFileObject(file, handle = null) {
       else showInfo(file.name, null, info);
     }
   } catch (e) {
-    if (e instanceof Stale) return;
+    if (e instanceof Stale || seq !== openSeq) return;
     if (!S.kind) showInfo(file.name, null, info, String(e?.message ?? e));
     else toast(`파일을 열 수 없습니다. (${e?.message ?? e})`);
   }
@@ -2512,14 +2512,15 @@ async function enterEdit() {
   if (!(await confirmDiscard())) return;
   const seq = ++openSeq;
   toast("고칠 수 있게 여는 중…", 0);
+  const calm = () => { if (/^(고칠 수 있게 여는|새 형식)/.test($("toast").textContent)) $("toast").hidden = true; };   // 그사이 다른 파일을 열었다
   let ed, made = null;
   try {
-    if (NEW_FORM[ext]) { toast(`새 형식(${NEW_FORM[ext]})으로 바꾸는 중…`, 0); made = await modernize(ext); if (seq !== openSeq) return; ext = made.ext; }
+    if (NEW_FORM[ext]) { toast(`새 형식(${NEW_FORM[ext]})으로 바꾸는 중…`, 0); made = await modernize(ext); if (seq !== openSeq) return calm(); ext = made.ext; }
     const bytes = made?.bytes ?? (await sourceBytes());
     if (!bytes) throw new Error("원본 파일을 읽을 수 없습니다.");
     ed = await (await import("./edit.js")).openDoc(bytes, ext);
-  } catch (e) { return seq === openSeq && toast(`내용을 고칠 수 없습니다. (${e?.message ?? e})`, 6000); }
-  if (seq !== openSeq) return;
+  } catch (e) { return seq === openSeq ? toast(`내용을 고칠 수 없습니다. (${e?.message ?? e})`, 6000) : calm(); }
+  if (seq !== openSeq) return calm();
   const zoom = S.zoom;
   resetDoc("html", name, path);
   S.ext = ext; S.docEdit = ed;
@@ -3139,9 +3140,9 @@ function onKey(e) {
     if (!a || ["undo", "redo", "filePrev", "fileNext"].includes(a)) { if (BROWSER_COMBO.includes(combo)) e.preventDefault(); return; }
   }
   // 웹 화면의 기본 단축키(새로 고침·찾기·인쇄 등)는 단축키를 바꿨더라도 항상 막는다. 새로 고침되면 편집 내용이 사라진다.
-  if (BROWSER_COMBO.includes(combo)) e.preventDefault();
-  if (e.isComposing) return;   // 한글 조합 중
-  if (inMemo && /^C-Key[BIU]$/.test(combo)) return;   // 메모장의 굵게·기울임·밑줄
+  const deco = inMemo && /^C-Key[BIU]$/.test(combo);   // 메모장의 굵게·기울임·밑줄
+  if (BROWSER_COMBO.includes(combo) && !deco) e.preventDefault();
+  if (e.isComposing || deco) return;   // 한글 조합 중
   const act = EXTRA_COMBO[combo] ?? idFor(combo, ["app"]);
   if (act) {
     const has = S.kind && S.kind !== "media", paged = S.pages.length > 0, edit = act === "undo" || act === "redo";
@@ -3454,7 +3455,9 @@ async function buildOutput(pages = S.pages) {
   if (r.files) notes.push(`첨부 파일 ${r.files}개는 고치지 않고 그대로 담았습니다.`);
   if (flat.size && !r.raster) notes.push(`${flat.size > 1 ? flat.size + "쪽은" : "고친 쪽은"} 원래 글자가 파일에 남지 않도록 쪽 그림을 새로 만들었습니다.`);
   if (r.scrubbed) notes.push(`옛 글을 옮겨 적은 메모 ${r.scrubbed}개에서 그 글을 지웠습니다.`);
-  if (r.left) notes.push(`책갈피 ${r.left}개의 이름에는 고치기 전 글이 남아 있습니다.`);
+  if (r.links) notes.push(`고친 글에 걸려 있던 링크 ${r.links}개를 뺐습니다.`);
+  if (r.info) notes.push("문서 정보에서 옛 글이 든 항목을 지웠습니다.");
+  if (r.near) notes.push(`고치기 전 글과 겹치는 말이 있는 메모·책갈피·문서 정보 ${r.near}개는 그대로 두었습니다. 확인하세요.`);
   return { bytes: r.bytes, ext: "pdf", note: notes.join(" ") };
 }
 /** 쪽에 고친 글이 덮는 자리들을 PDF 좌표 네모로 */
@@ -3462,18 +3465,17 @@ const coverBoxes = (p) => p.annots.filter((a) => a.cover).map(({ cover: q }) => 
 /** 쪽들을 PDF로 엮는다. flat: 보이는 모습 그대로 그림 한 장으로 새로 만들 쪽(엮다가 필요하면 더한다) */
 async function composePdf(pages, flat) {
   const L = window.PDFLib, { PDFDocument, PDFName, degrees, rgb } = L;
-  const { stripText, plantText, sweep, emptyPage, slim, bringPages, dropPages, traces, scrubNotes, scrubDoc, dropXfa, attached, signed } = await import("./pdftext.js");
+  const { stripText, plantText, sweep, emptyPage, slim, bringPages, dropPages, traces, scrubNotes, scrubDoc, dropXfa, attached, signed, untwin, relabel } = await import("./pdftext.js");
   const open = new Set();   // 알릴 것: key 암호가 있었다, shut 편집을 막아 두었다, sign 서명이 있었다
   const libs = new Map();   // 연 PDF → pdf-lib 문서(고칠 수 없으면 null)
   for (const p of pages) if (p.d && !libs.has(p.d)) {
     const src = p.d === S.doc ? S.bytes : p.d.srcBytes;
     let l = null;
-    try { l = await PDFDocument.load(src); l.getPages(); }
+    try { l = await PDFDocument.load(src); untwin(L, l); l.getPages(); }
     catch {
       l = null;
-      const may = await p.d.getPermissions().catch(() => null);   // 만든 사람이 막아 둔 것(암호를 아는 주인이면 null)
       const key = await p.d.getMetadata().then((m) => m.info.EncryptFilterName, () => null);
-      if (key) { open.add("key"); if (may && !may.includes(8)) open.add("shut"); else try { const { openLocked } = await import("./pdfkey.js"); l = await openLocked(L, src, p.d.word); l.getPages(); } catch { l = null; } }
+      if (key) { open.add("key"); const { openLocked, Shut } = await import("./pdfkey.js"); try { l = await openLocked(L, src, p.d.word); untwin(L, l); l.getPages(); } catch (x) { l = null; if (x instanceof Shut) open.add("shut"); } }
     }
     if (l && signed(L, l)) open.add("sign");
     libs.set(p.d, l);
@@ -3488,7 +3490,7 @@ async function composePdf(pages, flat) {
     const made = await bringPages(L, out, l, mine.map((p) => p.no)); moved = true;   // 한꺼번에 옮겨야 함께 쓰는 글꼴·그림이 겹쳐 들어가지 않는다
     mine.forEach((p, i) => got.set(p, made[i]));
   }
-  let gone = [], raster = false, cut = moved, slimmer = moved, scrubbed = 0;   // slimmer: 다른 쪽에 매달린 그림까지 정리해야 하는가
+  let gone = [], raster = false, cut = moved, slimmer = moved, scrubbed = 0, near = 0, links = 0;   // slimmer: 다른 쪽에 매달린 그림까지 정리해야 하는가
   const edits = [];
   if (main && !same) {
     const keep = new Set(pages.map((p) => got.get(p)));
@@ -3496,6 +3498,7 @@ async function composePdf(pages, flat) {
     const drop = whole.filter((pg) => !keep.has(pg));
     for (let i = whole.length - 1; i >= 0; i--) main.removePage(i);
     if (drop.length) { gone = dropPages(L, main, drop, [...keep].filter((pg) => pg && whole.includes(pg))); slimmer = true; }
+    relabel(L, main, pages.map((p) => (p.d === S.doc ? p.no : -1)));
   }
   for (const [n, p] of pages.entries()) {
     if (pages.length > 8 && n % 8 === 0) { toast(`저장 중… ${n + 1} / ${pages.length}`, 0); await new Promise((r) => setTimeout(r)); }
@@ -3517,17 +3520,18 @@ async function composePdf(pages, flat) {
     if (!p.annots.length) continue;
     await ensurePage(p);
     const covers = p.annots.filter((a) => a.cover);
-    const e = covers.length ? await cutText(p) : [];
-    if (covers.length && !flat.has(p)) { try { const r = stripText(L, out, pg, coverBoxes(p), traces(e)); if (r.n) cut = slimmer = true; if (r.hidden) flat.add(p); } catch { flat.add(p); } }
+    const e = covers.length ? await cutText(p) : [], had = traces(e);
+    if (covers.length && !flat.has(p)) { try { const r = stripText(L, out, pg, coverBoxes(p), had); if (r.n) cut = slimmer = true; if (r.hidden) flat.add(p); } catch { flat.add(p); } }
     const whole1 = flat.has(p);
     if (covers.length) {
       edits.push(...e);
-      const q = scrubNotes(L, out, pg, traces(e)); gone.push(...q.refs); scrubbed += q.n; if (q.n) cut = true;
+      const lostUnder = ([a, b, c, d]) => { const [x, y] = p.vp.convertToViewportPoint(a, b), [z, w] = p.vp.convertToViewportPoint(c, d), l = Math.min(x, z) - 1, r = Math.max(x, z) + 1, t = Math.min(y, w) - 1, u = Math.max(y, w) + 1; return e.some((q) => { const s = q.chars.filter(([, i, j]) => i >= l && i <= r && j >= t && j <= u).map(([ch]) => ch).join(""); return s.trim() && !q.now.replace(/\s+/g, "").includes(s.replace(/\s+/g, "")); }); };
+      const q = scrubNotes(L, out, pg, had, lostUnder); gone.push(...q.refs); scrubbed += q.n; near += q.near; links += q.links; if (q.n || q.links) cut = true;
     }
     let img;
     if (whole1) {
       const { cv } = await renderFull(p, 4, { annots: true, white: true, notes: false });   // 메모·입력 칸은 그대로 남기므로 그림에는 넣지 않는다
-      emptyPage(L, out, pg); cut = slimmer = true;
+      emptyPage(L, out, pg, had); cut = slimmer = true;
       img = await out.embedJpg(await canvasBytes(cv, "image/jpeg", 0.9));
     } else {
       const k = capK(p, 4);
@@ -3552,9 +3556,9 @@ async function composePdf(pages, flat) {
   }
   const touched = edits.length || gone.length;
   if (touched) dropXfa(L, out);
-  const left = edits.length ? scrubDoc(L, out, edits, traces(edits)) : 0;
+  const rest = edits.length ? scrubDoc(L, out, edits, traces(edits)) : { near: 0, info: 0 };
   if (cut || gone.length) { await out.flush(); if (slimmer) await slim(L, out, () => new Promise((r) => setTimeout(r))); sweep(L, out, gone); }
-  return { bytes: await out.save(), raster, scrubbed, left, open, files: touched ? attached(L, out) : 0 };
+  return { bytes: await out.save(), raster, scrubbed, near: near + rest.near, info: rest.info, links, open, files: touched ? attached(L, out) : 0 };
 }
 /** 그림으로 새로 만드는 쪽에 도로 심을 글자: 원래 글자 가운데 덮지 않은 것 */
 async function keptLines(p) {
@@ -3585,11 +3589,12 @@ async function keptLines(p) {
   }
   return out;
 }
-/** 고친 줄마다 원래 글과 새 글: [{ was, now }] */
+/** 고친 줄마다 원래 글과 새 글: [{ was, now, chars: 덮은 글자와 그 자리 }] */
 async function cutText(p) {
   const items = p.ocr ? (p.text ?? []).map((it) => { const b = it.q ?? it, a = it.q?.a ?? 0, C = Math.cos(a), N = Math.sin(a), n = it.t.length; return [...it.t].map((c, i) => { const x = (b.w * (i + 0.5)) / n, y = b.h / 2; return [c, b.x + x * C - y * N, b.y + x * N + y * C]; }); })
     : (await p.pdfPage.getTextContent()).items.filter((it) => it.str?.trim()).map((it) => { const [a, b, c, d, e, f] = it.transform, q = Math.hypot(a, b) || 1, n = it.str.length; return [...it.str].map((ch, i) => { const w = (it.width * (i + 0.5)) / n; return [ch, ...p.vp.convertToViewportPoint(e + (a / q) * w + c * 0.3, f + (b / q) * w + d * 0.3)]; }); });
-  return p.annots.filter((a) => a.cover).map(({ cover: q, text }) => ({ now: text ?? "", was: items.map((l) => l.filter(([, x, y]) => x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h).map(([c]) => c).join("")).filter(Boolean).join(" ") }));
+  const within = (q) => { const l = items.map((l) => l.filter(([, x, y]) => x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h)); return { chars: l.flat(), was: l.map((r) => r.map(([c]) => c).join("")).filter(Boolean).join(" ") }; };
+  return p.annots.filter((a) => a.cover).map(({ cover: q, text }) => ({ now: text ?? "", ...within(q) }));
 }
 /** 글상자와 고친 글의 줄마다 놓인 자리(PDF 좌표)와 글자 너비 */
 function textLines(p) {
@@ -3641,7 +3646,7 @@ async function save(only = null) {
   const token = S.docToken, version = S.edits;
   try {
     const out = S.docEdit ? await saveDoc() : await buildOutput(only ?? undefined);
-    if (token !== S.docToken) return;
+    if (token !== S.docToken) return toast("저장하지 않았습니다. 저장하는 사이에 다른 파일을 열었습니다.", 5000);
     const name = `${S.name.replace(/\.[^.]+$/, "")} (${only ? `${only.map((p) => p.i + 1).join(",")}쪽` : "편집됨"}).${out.ext}`;
     const done = out.note ? " " + out.note : "";
     if (T) {
