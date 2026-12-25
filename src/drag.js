@@ -43,13 +43,17 @@ export function readOrder(lines) {
       for (const l of ls) (l.x1 <= x ? L : l.x0 >= x ? R : X).push(l);
       if (L.length < 3 || R.length < 3) continue;
       // 가로지르는 줄(제목 등)로 위아래를 끊은 토막마다 두 단인지 본다
+      // 가로지르는 줄이 거듭 옆 칸과 나란하면 단 사이에 낀 표의 줄이다: 그 줄의 칸은 모두 한데 묶는다
+      const beside = X.map((c) => [...L, ...R].filter((l) => Math.abs(cy(l) - cy(c)) < h * 0.5));
+      if (beside.filter((b) => b.length).length >= 2) for (const l of beside.flat()) for (const g of [L, R]) if (g.includes(l)) { g.splice(g.indexOf(l), 1); X.push(l); }
+      if (L.length < 3 || R.length < 3) continue;
       const cuts = X.map(cy).sort((a, b) => a - b), bands = Array.from({ length: cuts.length + 1 }, () => ({ L: [], R: [] }));
       const at = (l) => { let i = 0; while (i < cuts.length && cuts[i] < cy(l)) i++; return bands[i]; };
       L.forEach((l) => at(l).L.push(l)); R.forEach((l) => at(l).R.push(l));
       let n = 0;
       for (const b of bands) {
         trim(b, h);
-        b.two = isTwo(b.L, b.R, h) && mixed(b.L, b.R);
+        b.two = isTwo(b.L, b.R, h) && mixed(b.L, b.R, h);
         if (b.two) n += b.L.length + b.R.length;
       }
       const rows = (k) => bands.reduce((a, b) => a + (b.two ? b[k].length : 0), 0);
@@ -58,7 +62,7 @@ export function readOrder(lines) {
     }
     if (!best) return ls;
     split = true;
-    const idx = new Map(ls.map((l, i) => [l, i])), out = [], X = [...best.X].sort((a, b) => cy(a) - cy(b));
+    const idx = new Map(ls.map((l, i) => [l, i])), out = [], X = [...best.X].sort((a, b) => (Math.abs(cy(a) - cy(b)) < h * 0.5 ? idx.get(a) - idx.get(b) : cy(a) - cy(b)));
     best.bands.forEach((b, i) => {
       if (b.two) {
         const { head, foot } = b;
@@ -70,10 +74,24 @@ export function readOrder(lines) {
     return out;
   };
   /** 두 무리가 한 줄씩 번갈아 적혀 있는가. 표의 칸이나 이미 단 차례로 적힌 글은 몇 줄씩 이어져 있으므로 건드리지 않는다. */
-  function mixed(L, R) {
+  function mixed(L, R, h) {
     const l = new Set(L), seq = [...L, ...R].sort((p, q) => order.get(p) - order.get(q)).map((x) => l.has(x));
     let n = 0; for (let i = 1; i < seq.length; i++) if (seq[i] !== seq[i - 1]) n++;
-    return n >= 1.2 * Math.min(L.length, R.length);
+    return n >= 1.2 * Math.min(rowsOf(L, h).length, rowsOf(R, h).length);
+  }
+  /** 같은 높이의 줄(나란한 보기 따위)을 한 가로줄로 묶는다. */
+  function rowsOf(g, h) {
+    const out = [];
+    for (const l of [...g].sort((p, q) => cy(p) - cy(q))) {
+      const r = out.at(-1);
+      if (r && cy(l) - r.c < h * 0.5) { r.n++; r.x0 = Math.min(r.x0, l.x0); r.x1 = Math.max(r.x1, l.x1); } else out.push({ c: cy(l), n: 1, x0: l.x0, x1: l.x1 });
+    }
+    return out;
+  }
+  /** 시험지의 한 단인가: 단 너비를 채우는 물음 줄과, 한 줄에 여럿 놓인 보기가 섞여 있다. */
+  function quiz(g, h) {
+    const r = rowsOf(g, h), w = Math.max(...g.map((l) => l.x1 - l.x0)), x = Math.min(...r.map((q) => q.x0));
+    return w >= h * 9 && r.filter((q) => q.n > 1).length >= 3 && r.filter((q) => q.n === 1 && q.x1 - q.x0 >= w * 0.7).length >= Math.max(4, r.length * 0.2) && r.filter((q) => q.x0 - x < h * 3).length >= r.length * 0.8;
   }
   /** 두 단의 위아래로 떨어져 홀로 있는 줄(머리말·쪽 번호)을 떼어 둔다. */
   function trim(b, h) {
@@ -86,7 +104,8 @@ export function readOrder(lines) {
   function isTwo(L, R, h) {
     if (L.length < 3 || R.length < 3) return false;
     const long = (g) => { const w = Math.max(...g.map((l) => l.x1 - l.x0)); return w >= h * 9 && g.filter((l) => l.x1 - l.x0 >= Math.max(h * 5, w * 0.7)).length >= Math.max(3, g.length * 0.6); };   // 글줄은 거의 단 너비를 채운다
-    if (!long(L) || !long(R)) return false;
+    const exam = quiz(L, h) && quiz(R, h);
+    if (!exam && (!long(L) || !long(R))) return false;
     const gap = Math.min(...R.map((l) => l.x0)) - Math.max(...L.map((l) => l.x1)), wide = (g) => Math.max(...g.map((l) => l.x1 - l.x0));
     if (gap < h * 0.4 || gap > Math.max(h * 5, 0.55 * Math.min(wide(L), wide(R)))) return false;   // 너무 멀면 성긴 표다
     const span = (g) => [Math.min(...g.map((l) => l.y0)), Math.max(...g.map((l) => l.y1))], [a, b] = span(L), [c, d] = span(R);
@@ -94,6 +113,7 @@ export function readOrder(lines) {
     // 줄 사이가 성긴 것은 단이 아니라 표나 보기 목록이다
     const tight = (g) => { const y = g.map((l) => l.y0).sort((p, q) => p - q), s = []; for (let i = 1; i < y.length; i++) if (y[i] - y[i - 1] > h * 0.5) s.push(y[i] - y[i - 1]); return !s.length || med(s) < h * 3.2; };
     if (!tight(L) || !tight(R)) return false;
+    if (exam) return true;
     // 줄이 바뀐 칸이 섞인 표: 벌어진 틈(칸의 경계)이 좌우 같은 높이에서 거듭 나온다
     const starts = (g) => { const y = g.map((l) => l.y0).sort((p, q) => p - q), s = []; for (let i = 1; i < y.length; i++) if (y[i] - y[i - 1] > h * 0.5) s.push([y[i] - y[i - 1], y[i]]); const base = s.map((q) => q[0]).sort((p, q) => p - q)[Math.floor(s.length * 0.2)]; return s.filter((q) => q[0] > base * 1.2).map((q) => q[1]); };
     const p = starts(L), q = starts(R), both = p.filter((y) => q.some((z) => Math.abs(y - z) < h * 0.25)).length;

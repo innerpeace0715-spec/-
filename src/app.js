@@ -30,7 +30,7 @@ const $ = (id) => document.getElementById(id);
 const viewer = $("viewer"), pagesEl = $("pages"), side = $("side"), frame = $("frame"), video = $("video");
 
 const S = {
-  kind: null, doc: null, bytes: null, name: "", path: null, locked: false,
+  kind: null, doc: null, bytes: null, name: "", path: null,
   pages: [], zoom: 1, tool: "hand", current: 0,
   undo: [], redo: [], dirty: false,
   cfg: { pen: { color: "#1b1b1b", width: 3 }, hl: { color: "#ffd60a", width: 14 }, text: { color: "#1b1b1b", width: 6 }, eraser: { mode: localStorage.getItem("eraser") === "pixel" ? "pixel" : "stroke", width: 10 } },
@@ -596,7 +596,7 @@ function resetDoc(kind, name, path) {
   S.findToken++; S.docToken++;
   if (ocrRun) { ocrRun = null; if (/^텍스트 인식/.test($("toast").textContent)) $("toast").hidden = true; }
   if (screenSide !== null) { document.body.classList.toggle("noside", screenSide); screenSide = null; }
-  Object.assign(S, { kind, doc: null, bytes: null, name, path, locked: false, pages: [], undo: [], redo: [], hits: [], hitIdx: -1, current: 0, zoom: 1, docs: [], ext: "", saved: null, savedFile: null, ocrAuto: false, converted: false, convFile: null, arcList: null, arcAct: null });
+  Object.assign(S, { kind, doc: null, bytes: null, name, path, pages: [], undo: [], redo: [], hits: [], hitIdx: -1, current: 0, zoom: 1, docs: [], ext: "", saved: null, savedFile: null, ocrAuto: false, converted: false, convFile: null, arcList: null, arcAct: null });
   document.body.dataset.kind = kind ?? "";
   document.body.classList.toggle("empty", !kind);
   $("info").hidden = true; document.body.classList.remove("info");
@@ -704,7 +704,7 @@ async function decodeImage(bytes, ext) {
 /** 파일 내용을 쪽 목록으로 읽는다(PDF는 쪽마다, 그림은 한 쪽). */
 async function loadPages(bytes, ext) {
   const isPdf = new TextDecoder("latin1").decode(bytes.subarray(0, 1024)).includes("%PDF-");
-  let doc = null, pages = [], locked = false;
+  let doc = null, pages = [], word = "";   // word: 입력한 암호(저장할 때 다시 쓴다)
   if (isPdf) {
     const task = pdfjs.getDocument({
       data: bytes.slice(), cMapUrl: VENDOR + "cmaps/", cMapPacked: true,
@@ -712,16 +712,16 @@ async function loadPages(bytes, ext) {
     });
     let cancelled = false;
     task.onPassword = (update, reason) => {
-      locked = true;
       $("toast").hidden = true;
       // 미리보기 창은 초점이 없어 암호를 받을 수 없다. 뷰어에서 열도록 안내한다.
       if (PEEK) { cancelled = true; task.destroy(); return; }
       askPassword(reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD).then((pw) => {
-        if (pw == null) { cancelled = true; task.destroy(); } else update(pw);
+        if (pw == null) { cancelled = true; task.destroy(); } else { word = pw; update(pw); }
       });
     };
     try { doc = await task.promise; }
     catch { throw new Error(cancelled ? (PEEK ? "암호로 보호된 PDF입니다. 편집(Enter)을 눌러 암호를 입력하세요." : "암호를 입력하지 않아 열 수 없습니다.") : "PDF를 열 수 없습니다."); }
+    doc.word = word;
     // 첫 쪽만 읽고 바로 보여 준다. 나머지 쪽은 첫 쪽 크기로 자리를 잡아 두고 필요할 때 읽는다(ensurePage).
     const first = await doc.getPage(1), vp = first.getViewport({ scale: 1 });
     for (let i = 0; i < doc.numPages; i++) pages.push({ d: doc, no: i, pdfPage: i ? null : first, vp: i ? null : vp, w: vp.width, h: vp.height });
@@ -729,17 +729,17 @@ async function loadPages(bytes, ext) {
     const bitmap = await decodeImage(bytes, ext);
     pages.push({ bitmap, w: bitmap.width / BASE, h: bitmap.height / BASE });
   }
-  return { doc, pages, locked, isPdf };
+  return { doc, pages, isPdf };
 }
 /** 쪽의 화면 상태(표시·찾은 곳·글자 층 등)를 붙인다. */
 const newPage = (p, i) => ({ rot: 0, text: null, ocr: false, ...p, i, annots: [], hits: [], live: null, rect: null, editing: null, tl: null, k: 0, task: null, visible: false });
 
 async function openBytes(bytes, name, path = null, seq = ++openSeq, ext = extOf(name)) {
-  const { doc, pages, locked, isPdf } = await loadPages(bytes, ext);
+  const { doc, pages, isPdf } = await loadPages(bytes, ext);
   if (seq !== openSeq) { doc?.destroy(); throw new Stale(); }
 
   resetDoc(isPdf ? "pdf" : "image", name, path);
-  Object.assign(S, { doc, bytes, locked, docs: doc ? [doc] : [] });
+  Object.assign(S, { doc, bytes, docs: doc ? [doc] : [] });
   S.pages = pages.map(newPage);
   S.ext = ext;
   buildDom();
@@ -2274,7 +2274,7 @@ async function insertFiles(p) {
     toast(`끼워 넣는 중… ${n + 1} / ${files.length}`, 0);
     try {
       const bytes = await f.read(), r = await loadPages(bytes, extOf(f.name));
-      if (r.doc) { docs.push(r.doc); r.doc.srcBytes = r.locked ? null : bytes; }
+      if (r.doc) { docs.push(r.doc); r.doc.srcBytes = bytes; }
       add.push(...r.pages);
     } catch { bad.push(f.name); }
   }
@@ -3448,21 +3448,34 @@ async function buildOutput(pages = S.pages) {
     if (more.size) { more.forEach((p) => flat.add(p)); r = await composePdf(pages, flat); }
   }
   const notes = [];
-  if (flat.size) notes.push(`${flat.size > 1 ? flat.size + "쪽은" : "고친 쪽은"} 원래 글자가 파일에 남지 않도록 쪽 그림을 새로 만들었습니다.`);
+  if (r.raster) notes.push(r.open.has("shut") ? "만든 사람이 편집을 막아 둔 PDF라 쪽을 그림으로 저장했습니다." : "구조를 고칠 수 없는 PDF라 쪽을 그림으로 저장했습니다.");
+  if (r.open.has("key")) notes.push("저장한 파일에는 암호가 걸려 있지 않습니다.");
+  if (r.open.has("sign")) notes.push("원본의 전자서명은 저장한 파일에서 효력이 없습니다.");
+  if (r.files) notes.push(`첨부 파일 ${r.files}개는 고치지 않고 그대로 담았습니다.`);
+  if (flat.size && !r.raster) notes.push(`${flat.size > 1 ? flat.size + "쪽은" : "고친 쪽은"} 원래 글자가 파일에 남지 않도록 쪽 그림을 새로 만들었습니다.`);
   if (r.scrubbed) notes.push(`옛 글을 옮겨 적은 메모 ${r.scrubbed}개에서 그 글을 지웠습니다.`);
   if (r.left) notes.push(`책갈피 ${r.left}개의 이름에는 고치기 전 글이 남아 있습니다.`);
-  return { bytes: r.bytes, ext: "pdf", raster: r.raster, note: notes.join(" ") };
+  return { bytes: r.bytes, ext: "pdf", note: notes.join(" ") };
 }
 /** 쪽에 고친 글이 덮는 자리들을 PDF 좌표 네모로 */
 const coverBoxes = (p) => p.annots.filter((a) => a.cover).map(({ cover: q }) => { const [a, b] = p.vp.convertToPdfPoint(q.x, q.y), [c, d] = p.vp.convertToPdfPoint(q.x + q.w, q.y + q.h); return [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)]; });
 /** 쪽들을 PDF로 엮는다. flat: 보이는 모습 그대로 그림 한 장으로 새로 만들 쪽(엮다가 필요하면 더한다) */
 async function composePdf(pages, flat) {
   const L = window.PDFLib, { PDFDocument, PDFName, degrees, rgb } = L;
-  const { stripText, plantText, sweep, emptyPage, slim, bringPages, dropPages, traces, scrubNotes, scrubDoc } = await import("./pdftext.js");
+  const { stripText, plantText, sweep, emptyPage, slim, bringPages, dropPages, traces, scrubNotes, scrubDoc, dropXfa, attached, signed } = await import("./pdftext.js");
+  const open = new Set();   // 알릴 것: key 암호가 있었다, shut 편집을 막아 두었다, sign 서명이 있었다
   const libs = new Map();   // 연 PDF → pdf-lib 문서(고칠 수 없으면 null)
   for (const p of pages) if (p.d && !libs.has(p.d)) {
-    const src = p.d === S.doc ? (S.locked ? null : S.bytes) : p.d.srcBytes;
-    let l = null; if (src) { try { l = await PDFDocument.load(src); l.getPages(); } catch { l = null; } }
+    const src = p.d === S.doc ? S.bytes : p.d.srcBytes;
+    let l = null;
+    try { l = await PDFDocument.load(src); l.getPages(); }
+    catch {
+      l = null;
+      const may = await p.d.getPermissions().catch(() => null);   // 만든 사람이 막아 둔 것(암호를 아는 주인이면 null)
+      const key = await p.d.getMetadata().then((m) => m.info.EncryptFilterName, () => null);
+      if (key) { open.add("key"); if (may && !may.includes(8)) open.add("shut"); else try { const { openLocked } = await import("./pdfkey.js"); l = await openLocked(L, src, p.d.word); l.getPages(); } catch { l = null; } }
+    }
+    if (l && signed(L, l)) open.add("sign");
     libs.set(p.d, l);
   }
   // 원래 문서를 바탕으로 쪽만 갈아 끼운다(목차·링크·양식이 남는다). 몇 쪽만 따로 저장할 때는 새 문서에 담는다.
@@ -3490,9 +3503,13 @@ async function composePdf(pages, flat) {
     if (!pg) {
       // 사진, 암호가 걸렸거나 구조를 고칠 수 없는 PDF: 쪽을 그림으로 넣는다.
       if (p.d) raster = true;
-      const { cv } = await renderFull(p, p.bitmap && !p.ocr ? Math.max(2, p.bitmap.width / p.w) : p.bitmap ? Math.max(BASE, Math.min(4, p.bitmap.width / p.w)) : 2, { annots: true, white: true });
+      const { cv } = await renderFull(p, p.bitmap && !p.ocr ? Math.max(2, p.bitmap.width / p.w) : p.bitmap ? Math.max(BASE, Math.min(4, p.bitmap.width / p.w)) : 3, { annots: true, white: true });
       const img = await out.embedJpg(await canvasBytes(cv, "image/jpeg", 0.92));
-      out.addPage([p.w, p.h]).drawImage(img, { x: 0, y: 0, width: p.w, height: p.h });
+      const at = out.addPage([p.w, p.h]); at.drawImage(img, { x: 0, y: 0, width: p.w, height: p.h });
+      if (p.d && ((await p.d.getPermissions().catch(() => null)) ?? [16]).includes(16)) try {   // 글자 복사까지 막은 문서가 아니면 찾기·복사용 글자를 심는다
+        const to = ([x, y]) => { const [a, b] = p.vp.convertToViewportPoint(x, y); return [a, p.h - b]; };
+        plantText(L, out, at, [...(await keptLines(p)), ...textLines(p)].map((l) => ({ ...l, o: to(l.o), x: to(l.x), up: to(l.up) })));
+      } catch {}
       continue;
     }
     if (!same) out.addPage(pg);
@@ -3533,9 +3550,11 @@ async function composePdf(pages, flat) {
     pg.drawImage(img, { x: at[0], y: at[1], width: p.w / uu, height: p.h / uu, rotate: degrees(rot) });
     try { plantText(L, out, pg, [...(whole1 ? await keptLines(p) : []), ...textLines(p)]); } catch {}
   }
+  const touched = edits.length || gone.length;
+  if (touched) dropXfa(L, out);
   const left = edits.length ? scrubDoc(L, out, edits, traces(edits)) : 0;
   if (cut || gone.length) { await out.flush(); if (slimmer) await slim(L, out, () => new Promise((r) => setTimeout(r))); sweep(L, out, gone); }
-  return { bytes: await out.save(), raster, scrubbed, left };
+  return { bytes: await out.save(), raster, scrubbed, left, open, files: touched ? attached(L, out) : 0 };
 }
 /** 그림으로 새로 만드는 쪽에 도로 심을 글자: 원래 글자 가운데 덮지 않은 것 */
 async function keptLines(p) {
@@ -3624,7 +3643,7 @@ async function save(only = null) {
     const out = S.docEdit ? await saveDoc() : await buildOutput(only ?? undefined);
     if (token !== S.docToken) return;
     const name = `${S.name.replace(/\.[^.]+$/, "")} (${only ? `${only.map((p) => p.i + 1).join(",")}쪽` : "편집됨"}).${out.ext}`;
-    const done = out.raster ? " 암호가 걸렸거나 구조가 손상된 PDF 쪽은 이미지로 저장되어 텍스트 검색이 지원되지 않습니다." : out.note ? " " + out.note : "";
+    const done = out.note ? " " + out.note : "";
     if (T) {
       // 바탕 화면의 "미리보기" 폴더를 먼저 보여 준다. 만들 수 없으면 원본 파일이 있는 폴더.
       const own = await T.core.invoke("save_dir").catch(() => "");

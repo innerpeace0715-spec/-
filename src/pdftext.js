@@ -329,6 +329,21 @@ export function scrubDoc(L, doc, edits, had) {
   return rest;
 }
 
+/** 양식의 옛 사본(XFA)을 뺀다: 지운 쪽의 입력값까지 통째로 들어 있다. 보통 양식 칸은 그대로 남는다. */
+export function dropXfa(L, doc) { const f = doc.catalog.lookup(L.PDFName.of("AcroForm")); if (f instanceof L.PDFDict) f.delete(L.PDFName.of("XFA")); }
+/** 문서에 붙은 파일 수 */
+export function attached(L, doc) {
+  const N = L.PDFName, set = new Set();
+  for (const [, x] of doc.context.enumerateIndirectObjects()) if (x instanceof L.PDFDict) for (const d of [x, x.lookup(N.of("FS"))]) { const ef = d instanceof L.PDFDict && d.lookup(N.of("EF")); if (ef instanceof L.PDFDict) set.add(String(ef.get(N.of("F")) ?? ef.get(N.of("UF")))); }
+  return set.size;
+}
+/** 전자서명이 들어 있는가 */
+export function signed(L, doc) {
+  const N = L.PDFName;
+  for (const [, x] of doc.context.enumerateIndirectObjects()) if (x instanceof L.PDFDict && x.get(N.of("ByteRange")) && x.get(N.of("Contents"))) return true;
+  return false;
+}
+
 /**
  * 쪽에서 상자(PDF 좌표 [x0,y0,x1,y1])들 안에 든 글자를 뺀다. 뒤따르는 글자의 자리는 그대로 둔다.
  * @returns { n: 뺀 글자 수(뺄 수 없으면 0), hidden: 뺀 글자가 보이지 않는 글자였는가(스캔한 그림 위의 글자 층이라, 보이는 글은 그림 속에 남는다) }
