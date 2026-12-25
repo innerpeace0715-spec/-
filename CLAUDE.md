@@ -2,7 +2,7 @@
 
 three.js로 만든 오픈월드 생활·운전·범죄 게임이다. 아티팩트 "해원시 (Copy)" 로 게시되어 있다.
 이 폴더는 2026-12-25 20:40까지의 작업을 옮긴 것이다. 지금 할 일은 `docs/HANDOFF.md` 의 "다음에 할 일" 순서대로 진행한다.
-단계별 상태는 `f/site/DEVELOPMENT_PROGRESS.md`, 지난 기록은 `f/site/DEV_LOG.md` 에 있고, 사용자가 지금까지 보낸 요청은 `docs/REQUESTS.md` 에 순서대로 있다.
+붙여 넣을 첫 프롬프트는 `docs/PROMPT.md` 에 있다. 단계별 상태는 `f/site/DEVELOPMENT_PROGRESS.md`, 지난 기록은 `f/site/DEV_LOG.md` 에 있고, 사용자가 지금까지 보낸 요청은 `docs/REQUESTS.md` 에 순서대로 있다.
 
 ## 사용자와 일하는 방식
 - 사용자를 "행님"이라고 부르고 존댓말로 짧게 보고한다.
