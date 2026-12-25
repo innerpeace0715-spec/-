@@ -1,0 +1,1572 @@
+[
+ {
+  "summary": "Read-only map of the shop system in /home/user/wt-city (commit 51fd129, tree clean, nothing changed, nothing built, no browser, no test run). Shops are ordinary layout buildings whose type starts with \"s_\"; they are collected into Nn at load ([832284] in the decoded f/site/app.js), named and given a sign code by Uk() [726561] from the Hu brand table [728559], and opened at the counter by Y0() [2227357]. All three clothing types (s_wear, s_wearb, s_wearc) open the same wardrobe hwcWr() (f/src/chr.js:28) with the full catalogue: there is no per-shop stock, and shoes exist only as a colour. Today the map has 13 clothing shops, 7 sports shops and 7 tailors (half of the s_wear rows become gyms and half of the s_wearb rows become gun shops at load). Safest way to add store kinds: do not add building types or touch layout.json/shops.json; (A) differentiate the 27 existing clothing buildings by type+brand (the c.js precedent) and pass a stock filter into hwcWr, and (B) for more placements turn a few of the 120 generic tenant storefront names into clothing categories that call Ex(true, name). The sign atlas has room for 29 more brand names. Main gotchas: hwcT/hwcP indices are saved (append only), index 30+ is hard-coded as women-only, Hu/b3 strings are shared with the renaming job, and changing tenant categories can reshuffle building seeds unless hwxSgn keeps using the old category list.",
+  "details": "SCOPE AND METHOD\n- Working copy: /home/user/wt-city. Nothing was written there or in /home/user/-; no git command that changes state; no build, no browser, no test was run. Scratch only: /tmp/claude-0/s/410431808638/scratchpad/city/app.ko.js (decoded copy of the build) and two helper scripts.\n- Offsets in [brackets] are character offsets in the \\uXXXX-decoded copy of the committed /home/user/wt-city/f/site/app.js (length 2,997,365), i.e. what python3 /home/user/wt-city/f/work/ss.py prints. They move after any rebuild; re-find with ss.py. I did not verify that the committed app.js equals a fresh build.\n- Module file lines refer to /home/user/wt-city/f/src/*.js. chr.js, patch.js, y.js, fac.js, e.js are byte-identical to the main copy right now; the main copy has two extra modules (hum.js, huma.js, prefix hxh) and a different build.js.\n\n1. SHOP LIST (Nn) AND WHERE THE DATA COMES FROM\n- Loader kS(): assets/world.json {mats,meta,geo}, assets/layout.json, assets/shops.json {geo(186),meta(34)}; \"Object.assign(rc.geo,n.geo),Object.assign(rc.meta,n.meta),await hwxMdl()\" [830057]; Kc = meta table, Ws(k) [825179] = geometry decoder (hwxGG[k] runtime builders take precedence).\n- Builder [832284]: for every layout row [typeIdx,x,y,z,heading,sy,(nw)] it makes p={i,t,x,y,z,h,sy,w,d,H,m:Kc[t],sd:Et(i,7),nw}; pushes to \"is\" (all buildings); if t starts with \"s_\" pushes to Nn and sets p.shop = m.k || t.slice(2). Kc[t] must exist or the loop throws (u.w).\n- layout.json: bt has 57 type names (24 s_wear, 53 s_wearb, 54 s_wearc, 46 s_guns, 47 s_home; no s_gym); bld has 72,137 rows, 724 of them shops. s_wear 25 rows, s_wearb 15, s_wearc 7.\n- Runtime retyping already in place: original code \"h===\\\"s_wear\\\"&&c++%2&&(h=\\\"s_gym\\\")\" and patch.js:62 \"h===\\\"s_wearb\\\"&&(hwxGsN=(hwxGsN||0)+1)%2&&(h=\\\"s_guns\\\")\". Result computed offline from layout.json (not seen in game): s_wear 13 (bld index 161,163,165,275,277,279,281,283,285,287,3859,35159,44814), s_gym 12, s_wearb 7 (4684,7870,17476,25309,71976,72016,72056), s_guns 8, s_wearc 7 (549,2390,4825,5834,22797,27499,44900).\n- shops.json meta for the three types: s_wear {w:13,d:11,h:7.8,k:\"wear\",clerk:[0,.08,-4.75,0],use:[0,.08,-3.1],dr:[0,5.5,2.4,2.5],seats:[],stand:2 spots, col:22 boxes}; s_wearb {w:13.5,d:11.5,h:7.8,k:\"wear\",clerk:[3.8,.08,-5,0],use:[3.8,.08,-3.5],dr:[3.6,5.75,2.2,2.5],seats:2,stand:2,col:19}; s_wearc {w:12,d:11,h:11.1,k:\"wear\",clerk:[-2.8,.08,-4.9,0],use:[-2.8,.08,-3.2],dr:[0,5.5,2.2,2.5],seats:3,stand:[],col:20}.\n- Meta fields (meaning inferred from the code that reads them): w,d,h footprint and height; col = local collision boxes [cx,cz,halfW,halfD,y0,y1]; shop:1; k = kind; clerk [x,y,z,heading]; use [x,y,z] counter spot (prompt within 1.9 m); dr [x,z,width,height] door; seats/stand [x,y,z,heading] customer spots; extras per kind: acts (gym), guns, stage (pub), bay, show (dealer). Generic buildings instead have dp:[x,z,doorModel].\n\n2. BRANCH NAMES, SIGNS, FIXED NAMES, PLACE NAMES\n- Uk(e) [726561], called as \"ST(),hwxSgn(),Uk(\" [2389734]. Brand index: i=n.t.slice(2), s=Hu[i]||Hu[n.shop]; if n.nw: 1+floor(Et(n.i,31)*(len-1)) (brand 0 is skipped); else for i in [\"food\",\"cafe\",\"wear\",\"tune\",\"bank\",\"guns\"]: floor(Et(n.i,31)*len); conv uses 3; others 0; deal/dealb rotate. Then n.sg=Fk(key)+n.br and n.nm = \"<brand> <area>점\" (duplicates get \"2호점\"), unless n.fixed.\n- Hu table [727757..729943], 30 keys, 139 names. Clothing entries [728559]: wear:ii(\"오늘옷장, 옷방 하루, 린넨 공방, 계절의 옷\",...), wearb:ii(\"스니커즈 창고, 발걸음, 스포츠 언덕, 런앤런\",...), wearc:ii(\"양복점 신사, 테일러 문, 정장의 집\",...). ii() pairs each name with a [bg,fg] colour. Dg = flattened list, Ok[key] = start, Fk=key=>200+Ok[key].\n- Because every s_wearb and s_wearc row has nw=1, brand 0 of those two lists (\"스니커즈 창고\", \"양복점 신사\") is never placed. Computed distribution: wear = 린넨 공방 6, 옷방 하루 4, 계절의 옷 2, 오늘옷장 1; wearb = 스포츠 언덕 5, 발걸음 1, 런앤런 1; wearc = 테일러 문 5, 정장의 집 2.\n- Sign atlas rq() [733186], 2048x4096 canvas: \"Dg.forEach((r,a)=>{s(a%8*256,1728+(a/8|0)*64,256,64,...r)})\" [734488]; shader \"if(cd>367.)cd=200.+mod(cd,Dg.length)\" [813221]. Capacity is 168 brand entries (codes 200-367, rows y 1728-3071); 139 used, so 29 free before the rows collide with the generic signs drawn from y=3072.\n- sq table [758842 for entry 3:\"오늘옷장\"] holds the default per-kind signs (codes 0-9, 20-28).\n- Fixed names: \"Ng.push([i,0],[s,1],[o,0],[u,9],[r,0]),i.nm=\\\"지안모터스\\\",s.nm=\\\"달맞이식당\\\"\" [2003756]; no clothing shop is fixed.\n- Place names used in shop names: the callback at [2389748] returns \"<rest area>휴게소\", else df(edge) [~1996050] built from the 16 road names $j [1995940], else \"해원\". Town names come from layout.json \"towns\" through D5 [1996212]; biome names N5 [1996378].\n\n3. MODELS: EXTERIOR, INTERIOR, TOOLING\n- Geometry keys per shop type in shops.json: s_X (near), s_X_f (far), s_X_in (interior), s_X_gl (glass); door leaves dr_s, dr_s_gl. $q() [863299] draws them; interiors are drawn for shops within about 52-74 m and those shops are put in the list Uo.\n- /home/user/wt-city/w/meta.py only prints meta (its paths point to a g/ folder that does not exist). /home/user/wt-city/w/join.py only reassembles world.json/shops.json from chunks with sha256 checks. There is no generator for shops.json geometry or meta in the repository.\n- bl/*.py + bl/pack.py produce f/site/assets/models.json, loaded by hwxMdl() (f/src/m.js, built [2644497]); it merges geometry, but meta only for keys that already exist in rc.meta or HWD, so a new building meta from models.json would be dropped.\n- Runtime builders: \"var hwxGG={}\" (f/src/g.js:2, built [2558429]) plus the Yn builder (box, rbox, cyl, sph, quad, geo3); used by ad.js, fac.js, g.js, pol.js. f/src/e.js holds heists and the robbery prompt; f/src/m.js holds hwxMdl and sidewalk furniture.\n\n4. ENTERING AND LEAVING\n- Nn shops are walk-in at street level, no scene change: D3() [836892] blocks the door plane while closed, DS() [866763] opens it when the player is within 2.7 m or a walking ped within 1.6 m; col boxes collide; hxqSh(t)/hxqIn (f/src/hit.js:4,16; built [2897189]) add shape collision cached per type.\n- Generic buildings: oa(e,t,n,i) [1034861] builds one interior (\"n||=hwfKd(e,t)||AT(e,t)\", patch.js:208); ground-floor tenants enter through their own door; \"밖으로 나가기\" spot calls xs(). Seamless walking in/out is in f/src/s.js. Saved position inside a building is the building front door [2398082].\n\n5. CLERKS AND SHOPPERS\n- Clerk: LJ() [2410072] spawns one at m.clerk for every Nn within 70 m (seed t.i*7+3, {clerk:t}); talking: \"<Dr[shop]> 직원과 이야기\". Robbery prompt hwxPrm [2521336].\n- Customers: HR() [2174265] every 0.6 s over Uo: seated customers at m.seats with probability NY[shop]*eE(shop) (NY.wear=.4, [2173957]); browsing shoppers eM[shop] (eM={conv:5,wear:4,guns:2,deal:2,bank:0}, [2031616]) spawned by wI() [2031889]; m.stand is used only when eM[shop] is 0/undefined; TI() [2029383] recruits a passer-by with act {k:\"in\"}; g.actAI [2030430] runs in/shop/out; tM(e) [2024004] builds the walk grid, cached by e.t (all shops of one type share it).\n\n6. MAP ICONS, SEARCH, PHONE\n- Dr [1997522] kind to label (wear:\"옷가게\"); Fy [1996611] map icon letter and colour (wear:[\"옷\",\"#6c5a8f\"]); hf [1963020] and Gj [1963248] search label and alias words (wear:\"의류 패션 옷 쇼핑\"); xA [1963939] category chips; Xj() [1956078] builds the search index from Nn with b0() [1963759]; kM=e=>nearest Nn with shop===e [2153064]; tJ() [2372571] teleport list; phone item wear:[\"옷 가게를 지도에 표시\",\"wear\"] in f/src/ad.js:52 (built [2824821]). Tenant names are searchable as kind \"ten\" through MT/r0.\n- Other readers of the type string: heist \"hwxShp(\\\"s_wearc\\\",0)\" (f/src/e.js:36-39, built [2499286]/[2499576]); f/src/c.js keys per-brand stock as e.t.slice(2)+e.br.\n\n7. HOW THE THREE KINDS OPEN THE WARDROBE; STOCK, PRICES, OWNERSHIP, OLD SAVES\n- Counter prompt: loop [2413037], label map by shop kind with wear:\"옷 고르기\" [2413221], calls Y0(l).\n- Y0 dispatch [2228144]: \"else if(e.t===\\\"s_wearb\\\")jR(e,()=>{qt(),Ex(!0,e.nm)});else if(t===\\\"wear\\\")Ex(!0,e.nm)\". jR() [2182582] is a two-item menu (wardrobe, baseball bat).\n- chr.js:38 overrides \"Ex=function(e,t){hwcWr(e,t)};AE=function(e){...hwcWr(1,\\\"\\\",e)}\". Other callers of Ex: home closet \"closet:()=>Ex(!1)\" [2408322] and the airport duty-free spot hwfDF(){Ex(!0,\"해원 면세점\")} (fac.js:76).\n- chr.js:3 hwcT = 32 tops [name, maleBody, femaleBody, cutNo, price, baseColour, accent]; chr.js:4 hwcP = 13 bottoms [name, cutNo, price, colour]; chr.js:5 hwcEnc packs pat%8 + 8*topCut + 256*bottomCut + 65536*accent, so top cut numbers must stay under 32 (0-27 used) and bottom cuts under 16 (0-12 used).\n- chr.js:28 hwcWr(buy,nm,cr): prices = hwcT[i][4], hwcP[i][2], plus colour changes shirt 9,000, pants 9,000, shoe 45,000, accent 6,000, hair 35,000, hair style 20,000. Ownership in M.cl2={t:[top indices],p:[bottom indices],o:{old look}}. Every shop lists the whole catalogue (chr.js:30 tL/pL); shoes are only the colour M.outfit.shoe.\n- Old saves: Z6() [705011] merges defaults into M.outfit; hwcFx (chr.js:6) sets ti=null for old outfits; on first wardrobe open hwcWr builds M.cl2 from M.clothes through hwcOld=[8,0,13,23,21,0,25,8,0,30,23,31,25,15] (chr.js:27) and keeps the old look as \"예전 옷차림\" (index -1).\n- Hard-coded index rules: \"(fm()||i<30)\" (chr.js:30), \"o.ti>29\" (chr.js:33) and the street-ped filter in chr.js:9 (excludes 26, 27, 29, 6 and i>29 for men) treat indices 30+ as women-only.\n\n8. TESTS (none run by me; all use port 8124 through w/base.py in this copy)\n- w/sm.py: walks into and out of tw_ell, tw_slab, of_mid, villa, apt_tower, house, shop3, hotel, row2 with filter !b.shop. It covers generic buildings and tenant entry, not Nn shops.\n- w/en.py [types]: enters each building type (oa for shops) and prints the interior kind and spots; can be given s_wear,s_wearb,s_wearc.\n- w/ch.py and w/mob.py: open hwcWr(1,'오늘옷장') and the colour picker (desktop and phone size). w/fx.py: old-save wardrobe migration (M.clothes=[1,3,5], delete M.cl2) among other checks. w/fz.py \"name::js\": menu fuzzer with Nn in scope, usable on Y0(shop).\n- w/gs.py (gun shop, i.e. a retyped s_wearb), w/gr.py and w/gx.py (tuner), w/k1.py (lists Nn kinds), w/it.py (interiors near shops). a15.py, a16.py, j4.py, p1.py use an older HW.W.shops interface; whether it still exists was not checked.\n- Regression set named in CLAUDE.md: sm.py, sv.py (save round trip of cars/weapons/options, not outfit), soak.py, arm2.py; UI: uia.py, uib.py.\n\n9. HOW EARLIER MODULES ADDED THINGS WITHOUT TOUCHING THE MAP\n- Retyping rows at load (gym, gun shop) with one P() next to the list builder; possible because the swapped types have the same footprint.\n- f/src/ad.js: props placed per road edge at draw time, interactions added by wrapping IJ, state in M.adR/M.adN, phone items in hwaGo.\n- f/src/fac.js: casino/port interiors through hwfKd/hwfK (patch.js:208,210), actions registered with Object.assign(w7,{...}), a spot added to the airport interior (hwfTm) that calls Ex.\n- f/src/y.js: 120 generic sign names with per-building seeds (hwxSgn, hwxSgP). f/src/c.js: per-brand stock on the same building type.\n\n10. SAFEST WAY TO ADD STORE KINDS AND PLACEMENTS (no road or building moves)\nA. New kinds inside the 27 existing clothing buildings\n- Keep p.t, p.shop, meta and geometry untouched, so models, collisions, the tM grid, the jewel heist, the bat menu, map icon, search, phone item and teleport keep working.\n- New module with an unused prefix (hxo is unused in both copies today), placed after chr in the build.js array. Kind key = e.t.slice(2)+e.br (wear0-3, wearb1-3, wearc1-2 exist today: nine distinguishable stores at no placement cost).\n- Give hwcWr a 4th argument (stock: sets of hwcT/hwcP indices and a price factor) and filter tL/pL with it, always keeping owned items visible. Leave the home closet, character creation and the duty-free shop unfiltered and make the union of all stocks equal the whole catalogue.\n- Route the shop into it either by wrapping Y0 from the new module or by one P() on the string at [2228144] (it occurs once). Keep jR for s_wearb.\n- New brand names: extend the Hu lists with P() (at most 29 new names in total). Adding names to a list reassigns which building gets which brand; I found no save field that stores shop names, but the search was limited.\n- New garments: append to hwcT/hwcP only, and first replace the \"index 30+ is women-only\" rules by an explicit test, otherwise appended unisex items are hidden from the male body.\nB. More placements through generic tenant storefronts (shop3 10,174 buildings, row2 7,884, of_sign 5,496)\n- The tenant list is a0() [1008917] from b3 (120 names, [757682]) and S9 (120 categories, [1029046]) through hwxSi (y.js:2). The count 120 is fixed in the shader, the atlas and hwxSi, so names are replaced, not appended. Categories with spares: eat 8, class 8, cafe 6, hair 5, clinic 5, pharm/realty/laundry/pub/orient 4.\n- A new category needs: r0 [1029863] type label, o0 [1031763] counter label, xy [1032355] staff title, hwxSb (y.js:11) sign subtitle, clerk lines (XD), an interior and a counter action. TT() [1010266] is one long if/else chain; an unknown category gets only the room shell, exit door and a clock, so the furniture, counter, clerk ({job:\"t_\"+cat,cl:1}) and the \"ten\" spot must be added by wrapping TT. WE() [2309483] opens the counter: add DZ.<cat> [2303687] or wrap WE to call Ex(true, e.n).\n- To keep every building's seed (and so its facade variant and its other tenants) as today, let hwxSgn (y.js:5) keep reading a frozen copy of the old S9 while a0 and hwxSgP read the new one.\nC. Not recommended: new s_* rows or bt entries in layout.json, editing shops.json (no generator, hashed chunks), converting gyms or gun shops back, or a new type string for existing rows (needs alias meta and four geometry keys before the list builder runs and touches Uk, ST, hxqSh, tM, Y0 and the heist filter).\n\n11. STRINGS SHARED WITH THE RENAMING JOB\nHu clothing lists [728559], sq[3] [758842], chr.js:32 default title \"오늘옷장\", jR title \"스포츠용품점\" [2182582], Dr/hf/Gj wear labels, ad.js:52, fac.js:46 and :76, b3/S9 (patch.js:119-129 already rewrite them), and the title argument in w/ch.py and w/mob.py.\n\nNOT CHECKED\n- No build (\"syntax ok\" not confirmed by me), no game run, no test run, nothing on a real tablet.\n- Whether tables set inside lazy initialisers (Hu, DZ, r0, o0) can be changed from module top level; fac.js only does this for hj and w7.\n- How many tenants per category actually appear, tenant interior sizes, and frame cost of a new TT branch.\n- Whether any save field depends on tenant order or shop brand (only a limited search for M.pos, M.biz and tenant ids).\n- The seamless-interior code in s.js and the \"in/out\" shopper path were read only in outline.",
+  "risks": [
+   "Save compatibility: M.cl2.t / M.cl2.p and M.outfit.ti / bi store positions in hwcT / hwcP, and hwcOld maps old saves onto those positions. Reordering or removing entries silently changes what players own and wear; only append.",
+   "Hidden index rule: chr.js lines 9, 30 and 33 treat top indices 30 and above as women-only. Appending new tops without replacing that rule hides them from the male body and from male street peds.",
+   "hwcEnc bit budget: top cut numbers must stay below 32 (0-27 used) and bottom cuts below 16 (0-12 used). New garment shapes beyond that corrupt the accent colour bits; new shapes also need shader work that was not examined.",
+   "Per-shop stock can look like a removed feature: today every clothing shop sells everything. A stock filter must keep owned items visible, keep the closet, character creation and duty-free unfiltered, and keep every item buyable somewhere.",
+   "Patch collisions with the renaming job: P() throws 'PATCH count=0' when its old string no longer exists. Hu clothing lists, b3, S9, sq and the Y0 dispatch string are all candidates for both jobs; agree on order or use function wrapping instead of P().",
+   "build.js differs between the two copies (main has hum.js and huma.js). Adding a module to the array in this copy needs a careful merge, and the new prefix must stay unused in both (hxo is unused today; hxh is taken in main).",
+   "Sign atlas limit: only 29 free brand slots (139 of 168). Going past it makes brand signs wrap onto other names; the 120 generic names cannot grow at all.",
+   "Adding names to Hu.wear / wearb / wearc changes the brand index formula, so existing shops swap names and signs. Brand 0 of wearb and wearc is never placed because all those rows have nw=1.",
+   "Changing S9 categories changes the neighbour scoring in hwxSgn, which can pick different seeds for buildings and so change facade variants and other tenants nearby, unless hwxSgn keeps using a frozen copy of the old categories.",
+   "Replacing a generic tenant name turns every storefront with that name into a clothing store across the whole map (each name covers roughly 1/120 of all sign slots). Replace only duplicates of a category so no service disappears, and expect hundreds of new stores per name; the real count was not measured.",
+   "An unknown tenant category currently produces an empty room with no counter and no clerk, and WE() does nothing for it. Shipping a category without the TT and WE additions gives dead storefronts.",
+   "Changing a shop's type string (p.t) is fragile: Kc[type] is dereferenced in the list builder (crash if missing), and tM, hxqSh, Uk, ST, the jewel heist filter (s_wearc) and the s_wearb bat menu all key on it. Retyping s_wearc can move or break the jewel heist location.",
+   "No shop geometry generator exists (w/meta.py only prints, w/join.py only reassembles); a truly new exterior or interior model must be built at runtime with hwxGG / Yn, and hwxMdl drops meta for new building keys.",
+   "The regression test sm.py does not enter Nn shops (filter !b.shop) and sv.py does not check outfit data, so clothing changes need en.py, ch.py, mob.py, fx.py and fz.py in addition; none of these were run in this step.",
+   "Everything here comes from reading code and offline calculation; nothing was built or run, and offsets are valid only for the committed f/site/app.js at commit 51fd129."
+  ]
+ },
+ {
+  "entries": [
+   {
+    "old": "모빌리티 하우스",
+    "kind": "car dealer default sign (sq[8])",
+    "where_defined": "base, sign table sq in f/f.js (app offset ~759000), 1 occurrence. Change with P() in f/src/patch.js",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "YES, web-checked: The Mobility House (Munich EV-charging company, also in the US)",
+    "proposed": "네 바퀴 전시장",
+    "reason": "[MUST] same name as a real mobility company"
+   },
+   {
+    "old": "타이어 뱅크로드",
+    "kind": "tyre shop (ii tuneb[0])",
+    "where_defined": "base, Hu table tuneb:ii(...) (source f/work/m3/Hu.h via man.js). P() in patch.js, keep list position",
+    "also_appears_in": "f/src/c.js line 3, HWW secret-garage table key tuneb0 (display name)",
+    "resembles_real": "YES, web-checked: 타이어뱅크, tyre chain with about 470 stores",
+    "proposed": "굴렁쇠 타이어",
+    "reason": "[MUST] contains a real chain name"
+   },
+   {
+    "old": "밝은눈안과",
+    "kind": "eye clinic (ii hospb[2])",
+    "where_defined": "base, Hu table hospb:ii(...). P() in patch.js",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "YES, web-checked: 밝은눈안과 eye-clinic network (Busan, Gangnam etc.)",
+    "proposed": "또렷안과",
+    "reason": "[MUST] exact real clinic brand"
+   },
+   {
+    "old": "밝은눈안경",
+    "kind": "tenant sign, optician (b3[57])",
+    "where_defined": "f/src/patch.js line ~120 (the P that appends tenant names 40-119)",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Close to the real 밝은눈안과 brand above",
+    "proposed": "돋보기안경",
+    "reason": "[MUST] same stem as a real medical brand"
+   },
+   {
+    "old": "라이브 블루노트",
+    "kind": "live music bar (ii pub[0])",
+    "where_defined": "base, Hu table pub:ii(...). P() in patch.js",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "YES (from memory, not web-checked): Blue Note jazz clubs and record label",
+    "proposed": "라이브 반음",
+    "reason": "[MUST] world-known jazz brand"
+   },
+   {
+    "old": "만리장성 반점",
+    "kind": "Chinese restaurant (ii foodc[0])",
+    "where_defined": "base, Hu table foodc:ii(...). P() in patch.js",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Real landmark name (Great Wall); also a very common real restaurant name",
+    "proposed": "붉은대문 반점",
+    "reason": "[MUST] owner rule: no real landmark names"
+   },
+   {
+    "old": "한빛에너지 (short form 한빛; 한빛타워; 한빛 그랑프리; chapter title 한빛)",
+    "kind": "story-2 villain energy company, its tower, sponsored race",
+    "where_defined": "f/src/q.js: 한빛 x18 in total (한빛에너지 x6, 한빛타워 x4, mission title 한빛 그랑프리 x1, chapter list hwqTd, roles 권서린 '한빛에너지 대표', 구철). Lines 2,3,18,42,43,46,49,57,78,110,115,129,135,137,173. Edit q.js directly",
+    "also_appears_in": "f/src/say.js line 37 (한빛타워 x1)",
+    "resembles_real": "YES, web-checked: several real companies named 한빛에너지 (Daejeon, Gyeonggi solar firm); 한빛 is also the name of a real nuclear power plant",
+    "proposed": "먼동에너지 (먼동; 먼동타워; 먼동 그랑프리; chapter title 먼동)",
+    "reason": "[MUST] villain company with an exact real company name. 먼동 ends in a consonant like 한빛, so the particles that follow (한빛이, 한빛타워로) stay correct. Web search found no 먼동에너지"
+   },
+   {
+    "old": "알파문구",
+    "kind": "tenant sign, stationery (b3[77])",
+    "where_defined": "f/src/patch.js line ~120",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "YES, web-checked: 알파문구 stationery franchise (about 700 stores)",
+    "proposed": "지우개문구",
+    "reason": "[MUST] exact real chain"
+   },
+   {
+    "old": "속편한의원",
+    "kind": "tenant sign, clinic (b3[91])",
+    "where_defined": "f/src/patch.js line ~120",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "YES, web-checked: 속편한내과 nationwide clinic network",
+    "proposed": "청진기의원",
+    "reason": "[MUST] look-alike of a real clinic network"
+   },
+   {
+    "old": "튼튼정형외과 (two places) and 튼튼재활의원",
+    "kind": "orthopaedic clinic: ii hospb[1], tenant b3[37], tenant b3[96]",
+    "where_defined": "hospb[1]: base Hu table; b3[37]: f/f.js tenant list; b3[96]: patch.js line ~120",
+    "also_appears_in": "The same string 튼튼정형외과 occurs twice in base, so a P() needs count 2 or separate context",
+    "resembles_real": "Likely (from memory, not web-checked): 튼튼병원 spine and joint hospital network",
+    "proposed": "hospb[1] 마디정형외과; b3[37] 무릎정형외과; b3[96] 걸음마재활의원",
+    "reason": "[MUST] look-alike, and the duplicate name is removed at the same time"
+   },
+   {
+    "old": "정석학원",
+    "kind": "cram school on flyer and banner",
+    "where_defined": "f/src/ad.js line 3 (flyer hwaP: '수학은 역시 / 정석학원') and line 5 (banner '수능 만점자 배출! 정석학원'). Edit ad.js",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Likely (from memory): 수학의 정석, the best-known Korean maths textbook brand, combined with a maths slogan",
+    "proposed": "오답노트학원",
+    "reason": "[MUST] reads as a reference to a real textbook brand"
+   },
+   {
+    "old": "버드나무 커피 / 버드나무 카페",
+    "kind": "cafe on billboard, flyer and F1 sponsor list",
+    "where_defined": "f/src/ad.js line 4 (billboard hwaB '버드나무 커피'), line 3 (flyer '버드나무 카페 보관'); f/src/k.js line 26 (sponsor list hwxF1L.sp '버드나무 커피')",
+    "also_appears_in": "base has the road 버드나무길 and bus stop 버드나무 (place-name job)",
+    "resembles_real": "Likely (from memory, not web-checked): 버드나무 브루어리, a well-known craft brewery in a coastal city",
+    "proposed": "솔방울 커피 (one spelling in all three places)",
+    "reason": "[MUST] look-alike; also fixes the 카페/커피 inconsistency. If the place-name job keeps 버드나무길 the cafe no longer depends on it"
+   },
+   {
+    "old": "헌혈의 집",
+    "kind": "blood donation centre on flyer",
+    "where_defined": "f/src/ad.js line 3 (flyer hwaP)",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "YES (from memory): 헌혈의집 is the actual name of the Korean Red Cross donation centres",
+    "proposed": "헌혈 나눔터",
+    "reason": "[MUST] real organisation's facility name"
+   },
+   {
+    "old": "로쏘 코르사",
+    "kind": "racing team (S5 team list)",
+    "where_defined": "base, team table S5 (app offset ~1115121), x2. P() in patch.js with count 2",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "YES (from memory): Rosso Corsa is the name of Ferrari's racing red",
+    "proposed": "루비노 코르세",
+    "reason": "[MUST] direct real motorsport reference. The car brand 로쏘 itself is vehicle scope, see notes"
+   },
+   {
+    "old": "브리티시 그린",
+    "kind": "racing team (S5)",
+    "where_defined": "base, S5, x2. P() count 2",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "British racing green, the real national racing colour used by real teams",
+    "proposed": "그린필드 레이싱",
+    "reason": "[SHOULD] real-world racing reference; not a trademark"
+   },
+   {
+    "old": "골든드래건",
+    "kind": "racing team (S5)",
+    "where_defined": "base, S5, x1. P() in patch.js",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Golden Dragon is a real Chinese bus maker (from memory, not web-checked)",
+    "proposed": "골든 랜턴 레이싱",
+    "reason": "[SHOULD] same name as a real vehicle manufacturer"
+   },
+   {
+    "old": "Tenant signs that look like real names (index:name): 13 온누리한의원, 70 정상영어, 110 두마리치킨, 38 연세수학, 88 경희당한의원, 92 서울내과, 94 고운피부과, 90 우리아이소아과, 95 바른정형외과, 67 다빈치미술, 81 가위손헤어, 74 백양세탁, 72 크린하우스, 87 맥주창고, 99 별밤노래방, 41 달구벌막창, 60 으뜸공인중개, 43 만복칼국수, 98 대성공구",
+    "kind": "tenant signs b3 (index-aligned with category table S9)",
+    "where_defined": "13 and 38: f/f.js tenant list (base, P() in patch.js). All others: f/src/patch.js line ~120",
+    "also_appears_in": "nowhere else (each x1)",
+    "resembles_real": "From memory, not web-checked unless stated: 온누리약국 chain; 정상어학원; 호식이두마리치킨; 연세, 경희, 서울 = real universities/city; 고운세상피부과; 우리아이들병원; 바른세상병원; Da Vinci (real person) and 다비치안경; 가위손 film title; 백양 underwear brand; 크린토피아 laundry chain (web search found no exact 크린하우스); 맥주창고 self-serve beer franchise (web search did NOT confirm); 별밤 pub franchise (web-checked); 달구벌 = old name of Daegu; 으뜸50안경; 만복국수집; 대성 group",
+    "proposed": "13 쑥뜸한의원; 70 발음영어; 110 닭다리치킨; 38 구구단수학; 88 감초당한의원; 92 문진표내과; 94 보습피부과; 90 콧물소아과; 95 어깨정형외과; 67 물감미술; 81 숱가위헤어; 74 옷솔세탁; 72 다림질세탁; 87 병따개맥주; 99 탬버린노래방; 41 쫄깃막창; 60 열쇠공인중개; 43 면발칼국수; 98 줄자공구",
+    "reason": "[MUST for the university, city and chain look-alikes; SHOULD for the rest] Each new name keeps the category of its index"
+   },
+   {
+    "old": "하루마켓 24 (company name 하루마켓)",
+    "kind": "convenience store chain (ii conv[0], sq[0]), listed company, job place",
+    "where_defined": "base x7: Hu conv[0], sq[0], billboard oq ('늦은 밤에도 불 켜둘게요'), stock table Ra ['HM','하루마켓',...], job '하루마켓 24 계산대' and others. P() in patch.js with counts",
+    "also_appears_in": "f/src/r.js line 22 (podium sponsor list); f/work/m3/Y0.h",
+    "resembles_real": "Web-checked: a shopping app/brand called 하루마켓 exists",
+    "proposed": "새참마켓 24 (company 새참마켓)",
+    "reason": "[SHOULD, close to MUST] exact name of an existing retail brand. Keep stock key HM (save data); the key is not shown to the player. Web search found no 새참마켓"
+   },
+   {
+    "old": "대영그룹 (short form 대영; 대영정밀; 대영타워)",
+    "kind": "story villain conglomerate (construction and port), subsidiary, tower",
+    "where_defined": "base: 대영 x27 in total (대영그룹 x13, 대영정밀 x2, bare 대영 in dialogue): role 백도현 '대영그룹 이사', place '대영그룹 해원타워', stock Ra ['DY','대영그룹'], news headlines, billboard oq. P() in patch.js",
+    "also_appears_in": "f/src/e.js lines 43,71,77 (대영타워 x5: heist 'tower'), r.js line 22, q.js lines 42,43,81, sty.js lines 65,86, say.js line 33 (x2)",
+    "resembles_real": "Web-checked: no 대영그룹 found, but real firms such as 대영종합건설 exist; 대영채비 (EV chargers) from memory",
+    "proposed": "거암그룹 (거암; 거암정밀). The tower is covered by the 해원타워 entry",
+    "reason": "[SHOULD] a villain builder sharing its name with real construction firms. 거암 ends in a consonant, so 대영이, 대영은, 대영이랑 convert without touching particles. Keep stock key DY. Web search found no 거암그룹"
+   },
+   {
+    "old": "별밤 포차",
+    "kind": "street bar (ii pubb[5])",
+    "where_defined": "base, Hu table pubb:ii(...). P() in patch.js",
+    "also_appears_in": "nowhere else (별밤노래방 is a separate tenant sign)",
+    "resembles_real": "Web-checked: a pub business named 별밤 is registered as a franchise",
+    "proposed": "주황 천막",
+    "reason": "[SHOULD] same name and same trade as a real franchise"
+   },
+   {
+    "old": "생맥주 창고",
+    "kind": "beer pub (ii pubb[3])",
+    "where_defined": "base, Hu table pubb. P() in patch.js",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Possibly 맥주창고 (self-serve beer franchise, from memory; web search did not confirm)",
+    "proposed": "생맥주 탭 여덟",
+    "reason": "[SHOULD] possible chain look-alike, unconfirmed"
+   },
+   {
+    "old": "떡볶이 천국길",
+    "kind": "snack bar (ii foods[1])",
+    "where_defined": "base, Hu table foods. P() in patch.js",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Pattern of the real chain 김밥천국 (from memory)",
+    "proposed": "떡볶이 신호등",
+    "reason": "[SHOULD] chain-style pattern"
+   },
+   {
+    "old": "한마음금고",
+    "kind": "credit union (ii bank[2])",
+    "where_defined": "base, Hu table bank. P() in patch.js",
+    "also_appears_in": "b3[32] 한마음전자 shares the stem",
+    "resembles_real": "Web search found no exact match; 한마음 is used by real credit unions (from memory)",
+    "proposed": "품앗이금고 (and b3[32] 플러그전자)",
+    "reason": "[SHOULD] generic stem used by real financial institutions and repeated in the game"
+   },
+   {
+    "old": "해원은행",
+    "kind": "bank (ii bank[0], sq[4])",
+    "where_defined": "base x4: Hu bank[0], sq[4], billboard oq ('첫 집 마련 상담'), bank menu default title. P('해원은행','...',4) in patch.js",
+    "also_appears_in": "f/src/e.js line 40 ('해원은행 앞') and line 41 (heist '해원은행 금고'); f/src/r.js line 22",
+    "resembles_real": "No real bank; city name plus business type",
+    "proposed": "닻별은행",
+    "reason": "[SHOULD] city+type pattern. Heist id 'bank' stays. Web search found no 닻별은행"
+   },
+   {
+    "old": "해원종합병원",
+    "kind": "general hospital (ii hosp[0], sq[5])",
+    "where_defined": "base x4: Hu hosp, sq[5], hospital menu title, story marker. P() count 4",
+    "also_appears_in": "f/src/q.js line 18",
+    "resembles_real": "None; city+type",
+    "proposed": "돌샘종합병원",
+    "reason": "[SHOULD] city+type. If the owner prefers a public hospital to carry the city name, keep the pattern and follow the place-name job instead. Web search found no 돌샘병원"
+   },
+   {
+    "old": "해원식당",
+    "kind": "restaurant (ii food[0], sq[2])",
+    "where_defined": "base x3: Hu food[0], sq[2] and one more use. P() count 3",
+    "also_appears_in": "f/work/m3/Y0.h",
+    "resembles_real": "None; city+type",
+    "proposed": "밥심식당",
+    "reason": "[SHOULD] city+type"
+   },
+   {
+    "old": "해원오일",
+    "kind": "petrol station brand (ii gas[0], sq[9])",
+    "where_defined": "base x3: Hu gas[0], sq[9], and the fuel menu title, which is the fixed text 해원오일 at every station. P() count 3",
+    "also_appears_in": "f/src/r.js line 22",
+    "resembles_real": "No exact match; city + 오일 follows real fuel-brand wording",
+    "proposed": "가득오일",
+    "reason": "[SHOULD] city+type. The menu title shows this one brand even at 바다에너지 and 네거리주유소 stations; worth switching it to the station's own name"
+   },
+   {
+    "old": "해원자동차",
+    "kind": "car dealer and house brand of everyday cars (ii deal[0])",
+    "where_defined": "base Hu deal[0] (man.js fix for the deal list); f/src/b.js line ~64 HWB {k:'hw',n:'해원자동차',d:'누구나 타는 국민차'}",
+    "also_appears_in": "f/src/man.js x2 (merge fix text)",
+    "resembles_real": "None; city+type",
+    "proposed": "두레자동차",
+    "reason": "[SHOULD] city+type. Keep HWB key 'hw'. The dealer menu title comes from HWB n, so both places must change together"
+   },
+   {
+    "old": "해원총포사",
+    "kind": "gun shop (ii guns[1])",
+    "where_defined": "base, Hu table guns. P() in patch.js",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "None; city+type",
+    "proposed": "가늠쇠 총포사",
+    "reason": "[SHOULD] city+type"
+   },
+   {
+    "old": "해원타워 (also called 대영타워)",
+    "kind": "landmark office tower, penthouse, heist place",
+    "where_defined": "base x9: sq[20], home pent {n:'해원타워 펜트하우스'}, story place '대영그룹 해원타워', sightseeing label, rumour, story x4. P() in patch.js",
+    "also_appears_in": "f/src/sty.js lines 87,107,130; say.js line 37; e.js lines 43,71,77 use the different name 대영타워 for the same building (heist '대영타워 지하 금고')",
+    "resembles_real": "None; city+type",
+    "proposed": "솟대타워 (both names become this; the group prefix becomes 거암그룹 if that rename is taken)",
+    "reason": "[SHOULD] city+type, and one building currently has two names. Heist id 'tower' and home id 'pent' stay"
+   },
+   {
+    "old": "해원마을",
+    "kind": "apartment complex (sq[21], home list)",
+    "where_defined": "base x2: sq[21] and home '해원마을 24평 아파트'. P() count 2",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "None; city+type",
+    "proposed": "물총새마을",
+    "reason": "[SHOULD] city+type"
+   },
+   {
+    "old": "바다호텔",
+    "kind": "hotel (sq[22], billboard, mission)",
+    "where_defined": "base x2: sq[22], billboard oq ('파도 소리로 여는 아침'). P() count 2",
+    "also_appears_in": "f/src/r.js line 22; f/src/q.js lines 86,87 (x4, mission '바다호텔의 밤')",
+    "resembles_real": "Generic; small real hotels with this name are likely (not web-checked)",
+    "proposed": "물마루호텔",
+    "reason": "[SHOULD] bland generic. Web search found no 물마루호텔"
+   },
+   {
+    "old": "해원항공 / 해원 항공",
+    "kind": "airline: billboard, airport counter, listed company, missions, pilot job, sponsor",
+    "where_defined": "base x11: billboard oq ('설산까지 22분'), counter label, stock Ra ['HA','해원항공'] and 3 news lines, mission '해원항공 802편', job texts, guide. P() with count",
+    "also_appears_in": "r.js line 22; n.js line 27 (flight number text); spelled with a space in k.js line 26 (sponsor) and ad.js line 4 (billboard)",
+    "resembles_real": "None; city+type",
+    "proposed": "하늬항공 (one spelling everywhere)",
+    "reason": "[SHOULD] city+type and two spellings. Keep stock key HA. Web search found no 하늬항공"
+   },
+   {
+    "old": "해원물류",
+    "kind": "logistics company (story place of 강태식, loading mini-game)",
+    "where_defined": "base x4: role '해원물류 반장', place '해원물류 창고', mini-game title '해원물류 상하차', '해원물류 앞'. P() count 4",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "None; city+type",
+    "proposed": "뱃고동물류",
+    "reason": "[SHOULD] city+type. The character is a foreman, not the owner, so no ownership reason to keep it"
+   },
+   {
+    "old": "해원일보",
+    "kind": "newspaper (reporter 윤세라)",
+    "where_defined": "base x4 (role '해원일보 기자' and story text). P() count 4",
+    "also_appears_in": "q.js lines 142,144 ('해원일보 옥외 방송차'); say.js line 49",
+    "resembles_real": "None; city+type",
+    "proposed": "등대일보",
+    "reason": "[SHOULD] city+type. Web search found no 등대일보"
+   },
+   {
+    "old": "해원뉴스",
+    "kind": "TV news programme (channel list _8)",
+    "where_defined": "base x2 (TV list at ~2165114 and its screen caption). P() count 2",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "None; city+type",
+    "proposed": "등대 뉴스",
+    "reason": "[SHOULD] city+type; shares the stem with the newspaper on purpose (same media group)"
+   },
+   {
+    "old": "해원증권",
+    "kind": "brokerage (stock app title)",
+    "where_defined": "base x2 (stock app title, computer menu). P() count 2",
+    "also_appears_in": "TV caption '해원 증권 시세' (separate string)",
+    "resembles_real": "None; city+type",
+    "proposed": "오름세증권",
+    "reason": "[SHOULD] city+type"
+   },
+   {
+    "old": "카지노 해원",
+    "kind": "casino",
+    "where_defined": "f/src/fac.js lines 5, 8, 91 (x4: place label, map label, heist {id:'casino',n:'카지노 해원 금고'})",
+    "also_appears_in": "f/src/ad.js lines 3 and 4 (flyer, billboard); f/src/gd.js line 63",
+    "resembles_real": "None; city+type",
+    "proposed": "카지노 금모래",
+    "reason": "[SHOULD] city+type. Heist id 'casino' stays"
+   },
+   {
+    "old": "해원 면세점",
+    "kind": "airport duty-free shop",
+    "where_defined": "f/src/fac.js line 76 (hwfDF menu title)",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "None; city+type",
+    "proposed": "하늬 면세점",
+    "reason": "[SHOULD] city+type; tied to the airline name on purpose"
+   },
+   {
+    "old": "해원 정비소",
+    "kind": "fallback text of the garage neon sign",
+    "where_defined": "f/src/gar.js line 35, x2: (e.nm||'해원 정비소').slice(0,9)",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "None; city+type",
+    "proposed": "24시 정비소",
+    "reason": "[SHOULD] city+type. The sign cuts at 9 characters, so garage names should stay short"
+   },
+   {
+    "old": "바다저축은행",
+    "kind": "savings bank (ii bank[1])",
+    "where_defined": "base, Hu table bank. P() in patch.js",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Web search found nothing",
+    "proposed": "징검저축은행",
+    "reason": "[OPTIONAL] bland; 바다 is repeated in several names (바다호텔, 바다에너지, 바다횟집, 바다조명)"
+   },
+   {
+    "old": "바다에너지, 네거리주유소",
+    "kind": "petrol stations (ii gas[1], gas[2])",
+    "where_defined": "base, Hu table gas. P() in patch.js",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Generic",
+    "proposed": "너울에너지, 고갯마루주유소",
+    "reason": "[OPTIONAL] bland"
+   },
+   {
+    "old": "푸른동네 아파트",
+    "kind": "apartment advert on billboard",
+    "where_defined": "f/src/ad.js line 4 (hwaB)",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Generic; weak echo of real apartment brands",
+    "proposed": "볕뜰 아파트",
+    "reason": "[OPTIONAL]"
+   },
+   {
+    "old": "동해 조선",
+    "kind": "shipbuilder in F1 sponsor list",
+    "where_defined": "f/src/k.js line 26 (hwxF1L.sp)",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "동해 is a real sea and city name",
+    "proposed": "큰돛 조선",
+    "reason": "[SHOULD] real place name in a company name"
+   },
+   {
+    "old": "TV programmes: 음악 창고, 그 여름의 우리, 바다의 하루, 한 그릇의 저녁, 내일의 하늘, 시장 한눈에",
+    "kind": "TV programme titles (list _8)",
+    "where_defined": "base, TV list at ~2165114; 음악 창고 x2 (list and screen caption)",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "음악 창고 may match a past TV music show title (from memory, unverified); 그 여름의 우리 is only loosely like a real drama title; the others are original",
+    "proposed": "음악 창고 -> 한밤의 무대; keep the rest",
+    "reason": "[OPTIONAL] programme titles, not businesses"
+   },
+   {
+    "old": "오늘옷장 and the other clothing shops: 옷방 하루, 린넨 공방, 계절의 옷",
+    "kind": "clothing shops (ii wear[0..3], sq[3])",
+    "where_defined": "base x3 for 오늘옷장: Hu wear[0], sq[3], shop menu default t||'오늘옷장'. Others x1 each in Hu wear",
+    "also_appears_in": "f/src/chr.js (buy?nm||'오늘옷장'); tests w/ch.py and w/mob.py pass the text 오늘옷장 as a title argument (display only, not a key)",
+    "resembles_real": "Web search found no exact match",
+    "proposed": "첫 단추, 옷방 나들이, 삼베와 린넨, 환절기 옷장",
+    "reason": "[OPTIONAL] original already. A separate job is adding clothing shops: its new shop names must be checked against this list. Web search found no clothing brand 첫단추"
+   },
+   {
+    "old": "지안모터스 / 지안모터스 정비·튜닝",
+    "kind": "garage owned by story character 서지안 (ii tune[0], sq[7], listed company JM)",
+    "where_defined": "base x14 (fixed name i.nm='지안모터스', sq[7], stock, billboard, story)",
+    "also_appears_in": "c.js line 3, r.js line 22, q.js line 30, cmc.js line 6, sty.js line 90",
+    "resembles_real": "None found",
+    "proposed": "keep",
+    "reason": "[KEEP] story-owned and original"
+   },
+   {
+    "old": "달맞이식당",
+    "kind": "restaurant owned by story character 이순자 (ii food[1])",
+    "where_defined": "base x13 (fixed name s.nm='달맞이식당', role, story, kitchen job)",
+    "also_appears_in": "q.js line 30",
+    "resembles_real": "달맞이 is an ordinary word; a real seaside road is called 달맞이길, and the game also has a road 달맞이길 and home 달맞이 원룸",
+    "proposed": "keep",
+    "reason": "[KEEP] story-owned. The road and the home name belong to the place-name job"
+   },
+   {
+    "old": "카페 모래시계",
+    "kind": "cafe, story meeting place and barista job (ii cafe[0], sq[1])",
+    "where_defined": "base x5",
+    "also_appears_in": "f/work/m3/Y0.h",
+    "resembles_real": "Ordinary noun (also an old drama title); no cafe chain",
+    "proposed": "keep",
+    "reason": "[KEEP] original, tied to story and job"
+   },
+   {
+    "old": "강변 카페",
+    "kind": "cafe, story meeting place of 류하린 (ii cafe[9])",
+    "where_defined": "base x6",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Generic description",
+    "proposed": "keep",
+    "reason": "[KEEP] story place; generic but harmless"
+   },
+   {
+    "old": "오늘 레이싱 / 오늘레이싱",
+    "kind": "racing team of story character 오하늘",
+    "where_defined": "base x16 (role, place '오늘 레이싱 공장', team list S5, story)",
+    "also_appears_in": "r.js line 28 and q.js line 87 (with space); r.js line 22 podium list writes 오늘레이싱 without the space; f/work/m3/Z8.h",
+    "resembles_real": "None found",
+    "proposed": "keep; only make the r.js line 22 spelling '오늘 레이싱'",
+    "reason": "[KEEP] story-owned and original"
+   },
+   {
+    "old": "블루라인",
+    "kind": "top racing team and listed company (BL)",
+    "where_defined": "base x8: role '블루라인 1번 드라이버', team list S5, stock Ra, news, dialogue ('블루라인 타이어값')",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Common English phrase; a coastal tourist railway park uses the same word (from memory). Web search found no motorsport business",
+    "proposed": "keep",
+    "reason": "[KEEP] generic and a different trade; stock key BL stays either way"
+   },
+   {
+    "old": "노르딕, 솔레",
+    "kind": "racing teams (S5)",
+    "where_defined": "base, S5. 솔레 x3 in base because 트라토리아 솔레 contains it",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Generic adjectives",
+    "proposed": "keep",
+    "reason": "[KEEP] Renaming the restaurant (트라토리아 살구) removes the shared word"
+   },
+   {
+    "old": "바이오파인, 선셋에너지, 한밤코인",
+    "kind": "listed companies (BP, SE, CO)",
+    "where_defined": "base, stock table Ra (~1069038) and news table xj; NPC line about 한밤코인",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "Web search found no match for 바이오파인 or 선셋에너지",
+    "proposed": "keep",
+    "reason": "[KEEP] original"
+   },
+   {
+    "old": "F1 sponsor list: 한도 은행, 파도 에너지, 새벽 라디오 (plus 볼타 전기, 라이트닝 바이크, 로쏘 모터스)",
+    "kind": "livery sponsor names",
+    "where_defined": "f/src/k.js line 26 (hwxF1L.sp)",
+    "also_appears_in": "nowhere else",
+    "resembles_real": "First three: none found (not web-checked). Last three are car-brand names, see the dealer entry",
+    "proposed": "keep the first three",
+    "reason": "[KEEP] original. The last three follow whatever the vehicle-name job decides"
+   },
+   {
+    "old": "모두의 광장; 영화 「잔불」",
+    "kind": "multiplayer room name; in-game film title (also the title of story 2)",
+    "where_defined": "f/src/u.js; f/src/ad.js line 3 (flyer), q.js, gd.js, base x1",
+    "also_appears_in": "-",
+    "resembles_real": "None found (not web-checked)",
+    "proposed": "keep",
+    "reason": "[KEEP] original, not a business"
+   },
+   {
+    "old": "해원경찰서, 지구대",
+    "kind": "police station (ii cop, sq[6]) and substations (ii copb)",
+    "where_defined": "base x6 for 해원경찰서 (Hu cop, sq[6], role, place, story); 지구대 in Hu copb",
+    "also_appears_in": "ad.js line 3 (flyer); sty.js line 131",
+    "resembles_real": "Public institution named after the fictional city",
+    "proposed": "<new city name>경찰서; 지구대 unchanged",
+    "reason": "[FOLLOWS PLACE NAME] public bodies should carry the city name; do not invent a brand"
+   },
+   {
+    "old": "해원국제공항, 비행교육원, 비행장 터미널",
+    "kind": "airport, flight school, airfield terminals (sq[23], ii terms)",
+    "where_defined": "base x4 for 해원국제공항; airfield names come from f/site/assets/layout.json; code strips '국제공항' and '비행장' with A.n.replace(...)",
+    "also_appears_in": "e.js line 78, ad.js line 3, fac.js line 5, act.js line 6, f/work/m3/IJ.h",
+    "resembles_real": "Public facility",
+    "proposed": "<new city name>국제공항; keep the words 국제공항 and 비행장",
+    "reason": "[FOLLOWS PLACE NAME] the suffixes are used by code and must stay"
+   },
+   {
+    "old": "해원전력, 해원지검, 해원지방법원, 해원시 보건소, 해원 시청, 전력공사",
+    "kind": "public utility and offices",
+    "where_defined": "q.js lines 2, 31, 34, 123 (해원전력 x3, 해원지검, 전력공사); base (해원지방법원, '해원 시청 앞 연결'); ad.js line 3 (해원시 보건소)",
+    "also_appears_in": "-",
+    "resembles_real": "Public institutions",
+    "proposed": "<new city name> + same institution word",
+    "reason": "[FOLLOWS PLACE NAME]"
+   },
+   {
+    "old": "Events and venues: 해원 그랑프리, 해원 해안 서킷, 설원 링, 동부사막 스타디움, 해원 더비 (해원 FC 대 만곡 유나이티드), 해원 록 페스티벌, 해원 시민 마라톤 대회, 해원항 불꽃축제, 해원 전통시장, 해원항 여객터미널, 수산시장 직판장, 동부사막 드라이브",
+    "kind": "events, circuits, sports clubs, market, port terminal",
+    "where_defined": "base: billboard oq, circuit table t1, TV list _8; ad.js lines 3-5 and 52; fac.js lines 5, 8; act.js line 6 (bus-stop routes); n.js line 27; r.js line 22",
+    "also_appears_in": "-",
+    "resembles_real": "Named after in-game places",
+    "proposed": "replace only the place part with the new place names; 설원 링 can stay",
+    "reason": "[FOLLOWS PLACE NAME] not brands. If the coastal circuit should lose the city name, 소금바람 서킷 is free"
+   },
+   {
+    "old": "Homes: 달맞이 원룸, 언덕길 단독주택, 만곡 저택",
+    "kind": "player homes (table as)",
+    "where_defined": "base, home table as (~1051063)",
+    "also_appears_in": "-",
+    "resembles_real": "Place-based labels",
+    "proposed": "follow the place-name job",
+    "reason": "[FOLLOWS PLACE NAME] home ids (room, pent, ...) are save keys and stay"
+   },
+   {
+    "old": "이웃24, 바로바로 편의점, 늘봄 24시, 초록불마트, 모퉁이 24",
+    "kind": "convenience stores (ii conv[1..5])",
+    "where_defined": "base, Hu table conv. P() in patch.js, same order",
+    "also_appears_in": "늘봄 is also in tenant sign 늘봄꽃집",
+    "resembles_real": "None found (not web-checked); 늘봄 is the name of a real public school programme (from memory)",
+    "proposed": "곁에24, 잠깐 편의점, 올빼미 24시, 깜빡이마트, 끝집 24",
+    "reason": "[OPTIONAL] originals are acceptable; 늘봄 24시 is the one worth changing"
+   },
+   {
+    "old": "커피 느린걸음, 창가 자리, 오후 세 시, 바람과 원두, 두 번째 잔, 카페 물결, 로스터리 단비, 커피집 서랍",
+    "kind": "cafes (ii cafe[1..8])",
+    "where_defined": "base, Hu table cafe. P() in patch.js",
+    "also_appears_in": "The phrases 창가 자리 (x4) and 오후 세 시 (x2) also occur in ordinary dialogue, so a P() on the bare phrase fails the count; include neighbouring list text",
+    "resembles_real": "None found (not web-checked)",
+    "proposed": "커피 한나절, 볕 드는 자리, 오후의 틈, 콩볶는 바람, 첫 모금, 카페 윤슬, 로스터리 탁탁, 커피집 다락",
+    "reason": "[OPTIONAL] already original"
+   },
+   {
+    "old": "빵굽는 정원, 오늘구운빵, 밀과 버터, 달님베이커리, 모퉁이 빵집, 구름식빵, 과자점 봄날",
+    "kind": "bakeries (ii cafeb[0..6])",
+    "where_defined": "base, Hu table cafeb",
+    "also_appears_in": "-",
+    "resembles_real": "None found (not web-checked)",
+    "proposed": "빵굽는 뒤뜰, 갓 구운 아침, 버터 한 조각, 반달 베이커리, 언덕 위 빵집, 폭신식빵, 과자점 소풍",
+    "reason": "[OPTIONAL] already original"
+   },
+   {
+    "old": "할머니 손칼국수, 솥밥 한그릇, 순댓국 명가, 바다횟집, 닭볶음탕 우리집, 콩나물국밥, 백반집 다정",
+    "kind": "Korean restaurants (ii food[2..8])",
+    "where_defined": "base, Hu table food",
+    "also_appears_in": "-",
+    "resembles_real": "Generic; 콩나물국밥 is a dish name, not a shop name",
+    "proposed": "밀대 손칼국수, 뜸 들인 솥밥, 토렴 순댓국, 갯바위횟집, 닭볶음탕 양푼집, 뚝배기 콩나물국밥, 백반집 수저",
+    "reason": "[OPTIONAL] several are plain dish or type words"
+   },
+   {
+    "old": "스시 온정, 초밥집 물때, 이자카야 등불, 돈카츠 결, 라멘 골목",
+    "kind": "Japanese restaurants (ii foodj[0..4])",
+    "where_defined": "base, Hu table foodj",
+    "also_appears_in": "-",
+    "resembles_real": "None found (not web-checked)",
+    "proposed": "스시 고요, 초밥집 밀물, 이자카야 초롱, 돈카츠 두툼, 라멘 김서림",
+    "reason": "[OPTIONAL] already original"
+   },
+   {
+    "old": "참숯 갈비마을, 연탄불 구이, 삼겹살 네거리, 한우 마당, 막창 골목집, 불판 위에",
+    "kind": "grill restaurants (ii foodg[0..5])",
+    "where_defined": "base, Hu table foodg",
+    "also_appears_in": "tenant sign 참숯갈비 (b3[35]) repeats 참숯",
+    "resembles_real": "Generic",
+    "proposed": "숯내 갈비집, 연탄집 석쇠, 삼겹살 솥뚜껑, 한우 툇마루, 막창 연기집, 불판 앞자리",
+    "reason": "[OPTIONAL]"
+   },
+   {
+    "old": "홍등루, 용문각, 짬뽕 상회",
+    "kind": "Chinese restaurants (ii foodc[1..3])",
+    "where_defined": "base, Hu table foodc",
+    "also_appears_in": "-",
+    "resembles_real": "Very common real restaurant names (from memory)",
+    "proposed": "호접루, 죽림각, 짬뽕 불맛집",
+    "reason": "[OPTIONAL]"
+   },
+   {
+    "old": "버거 스테이션, 골목버거, 바삭한 치킨, 화덕피자 불꽃, 핫도그 스탠드",
+    "kind": "fast food (ii foodb[0..4])",
+    "where_defined": "base, Hu table foodb",
+    "also_appears_in": "-",
+    "resembles_real": "Generic",
+    "proposed": "철판 버거, 뒷문 버거, 튀김솥 치킨, 화덕피자 장작, 핫도그 수레",
+    "reason": "[OPTIONAL]"
+   },
+   {
+    "old": "트라토리아 솔레, 파스타 한 접시, 올리브 나무집, 화덕 옆자리",
+    "kind": "Italian restaurants (ii foodi[0..3])",
+    "where_defined": "base, Hu table foodi",
+    "also_appears_in": "솔레 is also a racing team name",
+    "resembles_real": "Generic",
+    "proposed": "트라토리아 살구, 파스타 긴 포크, 올리브 그늘, 바질 화분",
+    "reason": "[OPTIONAL; the first SHOULD] removes the name shared with the racing team"
+   },
+   {
+    "old": "엄마손 분식, 국민분식, 김밥 한줄, 만두 찌는 집",
+    "kind": "snack bars (ii foods[0,2,3,4])",
+    "where_defined": "base, Hu table foods",
+    "also_appears_in": "-",
+    "resembles_real": "엄마손 is also a well-known biscuit name (from memory)",
+    "proposed": "종이컵 분식, 방과후 분식, 김밥 꼬다리, 만두 김나는 집",
+    "reason": "[OPTIONAL]"
+   },
+   {
+    "old": "바른자세 헬스, 새벽헬스장, 무쇠체육관, 하나더 피트니스, 동네짐",
+    "kind": "gyms (ii gym[0..4])",
+    "where_defined": "base, Hu table gym",
+    "also_appears_in": "-",
+    "resembles_real": "None found (not web-checked)",
+    "proposed": "곧은등 헬스, 첫차 헬스장, 쇳덩이 체육관, 땀방울 피트니스, 계단 위 짐",
+    "reason": "[OPTIONAL] already original"
+   },
+   {
+    "old": "스니커즈 창고, 발걸음, 스포츠 언덕, 런앤런; 양복점 신사, 테일러 문, 정장의 집",
+    "kind": "shoe and sports shops (ii wearb[0..3]); tailors (ii wearc[0..2])",
+    "where_defined": "base, Hu tables wearb and wearc",
+    "also_appears_in": "-",
+    "resembles_real": "테일러 문 puns on a famous cartoon title; 스니커즈 is both the ordinary word for trainers and a chocolate bar name",
+    "proposed": "운동화 선반, 뜀박질, 오르막 스포츠, 신발끈 러닝; 양복점 가봉, 테일러 초크, 깃과 소매",
+    "reason": "[OPTIONAL; 테일러 문 SHOULD] character-name pun"
+   },
+   {
+    "old": "새봄내과의원, 온가족의원",
+    "kind": "clinics (ii hospb[0], hospb[3])",
+    "where_defined": "base, Hu table hospb",
+    "also_appears_in": "tenant sign 새봄약국 (b3[56]) repeats 새봄",
+    "resembles_real": "Generic",
+    "proposed": "숨결내과의원, 한지붕의원",
+    "reason": "[OPTIONAL]"
+   },
+   {
+    "old": "한길카센터, 명장정비, 바퀴와 엔진, 네거리 카센터; 손세차 반짝, 오토랩 튜닝, 속도공방",
+    "kind": "repair shops (ii tune[1..4]) and car-care shops (ii tuneb[1..3])",
+    "where_defined": "base, Hu tables tune and tuneb",
+    "also_appears_in": "f/src/c.js line 3, HWW table keys tune1..tune4, tuneb1..tuneb3 hold the same display names",
+    "resembles_real": "Generic; 오토랩 is a common real workshop name (from memory)",
+    "proposed": "기름때 카센터, 리프트 정비소, 볼트와 너트, 시동 카센터; 손세차 물광, 튜닝 차고 9번, 가속 공작소",
+    "reason": "[OPTIONAL] change base and c.js together; HWW keys stay"
+   },
+   {
+    "old": "동네 자동차매매, 믿음 중고차 (and 새출발 중고차 in HWB only)",
+    "kind": "used-car lots (ii dealb[6], dealb[7])",
+    "where_defined": "f/src/patch.js line ~350 (P that sets the tail of dealb); f/src/b.js line ~75 HWB u1, u2, u3",
+    "also_appears_in": "f/work/m3/Hu.h",
+    "resembles_real": "Generic",
+    "proposed": "새 주인 자동차매매, 키 두 개 중고차",
+    "reason": "[OPTIONAL] HWB still lists u3 새출발 중고차 although the shop list no longer has it; align or leave, keys u1..u3 stay"
+   },
+   {
+    "old": "재즈바 자정, 무대 뒤, 통기타와 맥주, 바이닐 하우스; 골목 호프, 포차 이모네, 막걸리 한잔, 퇴근길 포차",
+    "kind": "music bars (ii pub[1..4]) and pubs (ii pubb[0,1,2,4])",
+    "where_defined": "base, Hu tables pub and pubb",
+    "also_appears_in": "-",
+    "resembles_real": "None found (not web-checked)",
+    "proposed": "재즈바 세 박자, 앰프 옆, 여섯 줄과 맥주, 바늘과 음반; 살얼음 호프, 포차 고모네, 막걸리 주전자, 막차 포차",
+    "reason": "[OPTIONAL] already original"
+   },
+   {
+    "old": "동전노래방 메아리, 노래연습장 별빛, 앵콜 노래방, 고음주의 노래방; 오락실 레벨업, 인형뽑기 천국, 게임랜드 88, 추억의 오락실",
+    "kind": "karaoke (ii kara[0..3]) and arcades (ii arc[0..3])",
+    "where_defined": "base, Hu tables kara and arc",
+    "also_appears_in": "tenant signs 메아리노래방 and 별빛당구장 repeat the stems",
+    "resembles_real": "None found (not web-checked)",
+    "proposed": "동전노래방 한 소절, 노래연습장 한 곡 더, 떼창 노래방, 마이크 둘 노래방; 오락실 한 판 더, 인형뽑기 집게손, 버튼 연타 오락실, 이어하기 오락실",
+    "reason": "[OPTIONAL] removes repeated stems"
+   },
+   {
+    "old": "명중 총포상, 한 발 총포, 산마루 총포상",
+    "kind": "gun shops (ii guns[0,2,3])",
+    "where_defined": "base, Hu table guns",
+    "also_appears_in": "-",
+    "resembles_real": "None found (not web-checked)",
+    "proposed": "과녁 총포상, 노리쇠 총포, 사냥철 총포상",
+    "reason": "[OPTIONAL] already original"
+   },
+   {
+    "old": "All 120 tenant signs b3 (0 해원분식 ... 119 나무공방)",
+    "kind": "tenant signs, index-aligned with category table S9 (MT=b3.map((e,t)=>[e,S9[t]]))",
+    "where_defined": "0-39: f/f.js tenant list (base; P() in patch.js). 40-119: f/src/patch.js line ~120 (edit the new text of that P)",
+    "also_appears_in": "늘봄꽃집 (b3[3]) also on a flyer in ad.js line 3 ('꽃 배달 / 늘봄꽃집')",
+    "resembles_real": "See the look-alike entries above. 해원분식 (0) is city+type. Web search found no chain for 모아문구, 꿈동산문구, 아이존안경, 머리하는날, 청기와감자탕, 큰가마설렁탕. The rest are generic and were not web-checked",
+    "proposed": "Full list in index order: 0 참새분식, 1 식후약국, 2 문패부동산, 3 한 다발 꽃집, 4 어금니치과, 5 밑줄학원, 6 뽀송세탁, 7 종이냄새책방, 8 열손네일, 9 초점안경, 10 빨간의자포차, 11 펄펄국밥, 12 빗질미용실, 13 쑥뜸한의원, 14 동틀녘빵집, 15 아랫목내과, 16 연필심문구, 17 망치철물, 18 애창곡노래방, 19 칼집정육, 20 큐대당구장, 21 살결피부과, 22 돼지꿈복권방, 23 놋그릇한정식, 24 안테나통신, 25 봉투통닭, 26 장바구니마트, 27 도토리어린이집, 28 돌려차기태권도, 29 제철과일, 30 뜰채횟집, 31 셔터사진관, 32 플러그전자, 33 톱밥공방, 34 머그잔커피, 35 불향갈비, 36 약탕기한의원, 37 무릎정형외과, 38 구구단수학, 39 알전구조명, 40 뽀얀설렁탕, 41 쫄깃막창, 42 참기름김밥, 43 면발칼국수, 44 몽글순두부, 45 우거지감자탕, 46 깍두기돈까스, 47 호밀베이커리, 48 소보로빵집, 49 우유거품커피, 50 쌍화다방, 51 종점커피, 52 대추찻집, 53 로스터리 불씨, 54 처방전약국, 55 체온약국, 56 반창고약국, 57 돋보기안경, 58 코받침안경, 59 남향부동산, 60 열쇠공인중개, 61 이삿날공인중개, 62 꽃삽화원, 63 리본꽃집, 64 앞니치과, 65 사랑니치과, 66 암산학원, 67 물감미술, 68 메트로놈피아노, 69 괄호코딩, 70 발음영어, 71 원고지논술, 72 다림질세탁, 73 거품빨래방, 74 옷솔세탁, 75 낱장서점, 76 먼지책장, 77 지우개문구, 78 색종이문구, 79 새끼손네일, 80 톡톡네일, 81 숱가위헤어, 82 거울살롱, 83 삼색등이발관, 84 앞머리헤어, 85 꼬치포차, 86 호롱이자카야, 87 병따개맥주, 88 감초당한의원, 89 맥짚는한의원, 90 콧물소아과, 91 청진기의원, 92 문진표내과, 93 들숨의원, 94 보습피부과, 95 어깨정형외과, 96 걸음마재활의원, 97 나사못철물, 98 줄자공구, 99 탬버린노래방, 100 간주점프노래방, 101 마블링정육, 102 저울정육, 103 뱅크샷당구장, 104 네잎복권방, 105 아홉첩한정식, 106 교자상한정식, 107 요금제통신, 108 액정모바일, 109 튀김옷통닭, 110 닭다리치킨, 111 덤마트, 112 평상슈퍼, 113 콩알어린이집, 114 흰띠태권도, 115 기합검도, 116 단물과일, 117 도마횟집, 118 삼각대사진관, 119 대팻밥공방",
+    "reason": "[OPTIONAL as a whole; the look-alike indices are MUST/SHOULD] Every new name keeps the category of its index and is at most 7 characters, the same maximum as now. Whether each fits its sign was not checked in a browser"
+   },
+   {
+    "old": "Car-brand dealers: 볼타 전기차, 카레라스, 로쏘, 토로, 에테르, 한라 모터사이클, 라이트닝 바이크, 한결상용차, 랜치, 그라우트, 브롱코, 벨레 클래식, 카제 노르트",
+    "kind": "dealers named after in-game vehicle brands (ii deal[1..7], dealb[0..5])",
+    "where_defined": "base Hu tables deal and dealb (man.js fix, patch.js line ~350); f/src/b.js lines ~64-75 HWB (n fields); f/src/g.js line 92 (한라 모터사이클, 라이트닝 바이크)",
+    "also_appears_in": "brand prefixes of vehicle model names in b.js and g.js; sponsor list k.js line 26; billboards ad.js line 4",
+    "resembles_real": "브롱코 = a real SUV model name; 카레라스 = real sports-car model name; 라이트닝 = real electric motorcycle maker and pickup name; 한라 = real Korean business group and mountain; 토로 + 로쏘 = a former F1 team name; 볼타 = a real electric-truck startup (all from memory, not web-checked)",
+    "proposed": "decide together with the vehicle names. If only the dealer names are wanted: 한라 모터사이클 -> 가람 모터사이클, 라이트닝 바이크 -> 벼락 바이크 (also in k.js sponsor list)",
+    "reason": "[VEHICLE SCOPE] these names are the vehicle brands themselves; changing the shop without the models would split the brand. HWB keys (vt, cr, rs, tr, ae, hl, lt, ...) are save keys and stay"
+   },
+   {
+    "old": "(no name exists) taxi company, designated-driver service, city bus company, delivery company, radio stations, clubs, department store, bookshop chain",
+    "kind": "business kinds the task listed that have no proper name in the game",
+    "where_defined": "only generic words appear: 택시, 대리운전 (flyer with phone number 1577-0000 in ad.js line 3), 시내버스, 물류센터 (o.js), 클럽 (music category); radio has track titles only; owned-business labels in e.js HWZ are generic (편의점, 카페 체인, 정비 공장, 물류 회사, 공연장, 항만 터미널 지분)",
+    "also_appears_in": "-",
+    "resembles_real": "The flyer's 1577-xxxx number format is the real designated-driver number style",
+    "proposed": "nothing to rename. If names are wanted later, these are unused: 초록등 택시, 갯마을 여객 (bus), 문앞 배달, 새벽 라디오 (already a sponsor name in k.js)",
+    "reason": "[INFO] reported so the absence is known; suggest replacing 1577-0000 with an obviously fictional number"
+   }
+  ],
+  "notes": "WHAT THIS IS: a read-only inventory with proposals. Nothing in /home/user/wt-city or /home/user/- was changed; no build, no browser, no test was run. All counts come from a decoded copy of /home/user/wt-city/f/site/app.js (as of baseline) and the sources under f/src and f/work. Whether new names fit their signs, menus and team tables on screen was NOT checked.\n\nPRIORITY TAGS in reason: MUST = equals or clearly imitates a real business/landmark; SHOULD = city name + business type, real place name, or duplicate/inconsistent; OPTIONAL = already original, new name offered only for a full refresh; KEEP; FOLLOWS PLACE NAME = wait for the place-name job; VEHICLE SCOPE.\n\nWHERE TO CHANGE: text counted as 'base' comes from f/f.js plus f/work merge data and must be changed with P('old','new',count) in f/src/patch.js (P throws when the count differs); never edit f/site/app.js, f/pub/app.js or index.html. Text in a module (a.js ... ui.js) is edited in that f/src file. Line numbers given are lines of the f/src files (lines are very long).\n\nCONSTRAINTS FOR THE IMPLEMENTER\n- ii() lists: the position in each list is the branch index (sign index sg = 200 + kind offset + branch); replace names in place, never reorder or change list length. Branch names are composed at run time as 'brand district점', so brands should stay short.\n- Tenant signs: b3[i] must keep the category S9[i].\n- No business name is used as a key or in a comparison (checked by regex), so display names can change freely. Exceptions to leave alone: airport suffixes 국제공항 and 비행장 (stripped by code), racer names 한도윤 and 류하린 (used as keys), garage neon sign cut at 9 characters.\n- Save keys that must not change: stock keys DY HA BL HM JM BP SE CO, heist ids (jewel truck bank gold tower casino), business ids (conv cafe tune ware club port), dealer keys in HWB, home ids. Stock keys are not displayed, so new company names need not match them. Old saves may still show old names inside stored ledger and news lines; harmless.\n- Phrases that also occur in ordinary text, so a bare P() fails the count: 창가 자리 (x4), 오후 세 시 (x2), 솔레 (x3), 튼튼정형외과 (x2), 대영 (x27), 한결 (dealer, estate agent, car and adverb).\n- Inconsistencies found: one tower is called both 해원타워 and 대영타워; 해원항공 vs 해원 항공; 오늘 레이싱 vs 오늘레이싱 (r.js line 22); 버드나무 카페 vs 버드나무 커피; HWB lists 새출발 중고차 which the shop list no longer has; the fuel menu title is always 해원오일.\n- How sq entries 20-23 (tower, apartment, hotel, airport) are attached to buildings was not determined.\n\nCOLLISION CHECK (run on scratch copies only): no proposed name equals another proposal, any existing name, or any text in the current build. Stems shared on purpose: 먼동 (energy company, its tower, its race), 등대 (newspaper and TV news), 하늬 (airline and duty-free), 새참마켓, 솟대타워 and 솔방울 커피 (each unifies two old spellings), 벼락 바이크 (dealer and sponsor). Proposals from the place-name job and from the clothing-shop job were not available, so they still need to be checked against this list.\n\nWEB CHECK STATUS: confirmed real by search: 알파문구, 타이어뱅크, 속편한내과, 밝은눈안과, 한빛에너지, The Mobility House, 하루마켓 (brand/app), 별밤 (pub franchise), real firms named 대영. Searched without a match: 바다저축은행, 한마음금고, 모아문구, 꿈동산문구, 오늘옷장, 크린하우스, 아이존안경, 머리하는날, 청기와감자탕, 큰가마설렁탕, 달구벌막창, 바이오파인, 선셋에너지, 블루라인, 맥주창고 (not confirmed either way). New names searched without a match: 닻별은행, 하늬항공, 새참마켓, 돌샘병원, 등대일보, 첫단추, 먼동에너지, 거암그룹; in looser combined searches also 물마루호텔, 솟대타워, 뱃고동물류, 오름세증권, 가득오일, 두레자동차, 징검저축은행, 곁에24. Every other judgement marked 'from memory' and every other new name was not searched; small local shops with the same everyday words can exist anywhere.\n\nNAMES LEFT TO THE PLACE-NAME JOB: the city name itself in public bodies and events, roads and stops (달맞이길, 버드나무길 ...), districts used in branch names, airfields and towns from f/site/assets/layout.json (동부사막비행장, 서부초원비행장, 남부해안비행장, 북부고원비행장, 남동바다비행장, 서남밀림비행장), 만곡, 해원항.\n\nVEHICLE NAMES THAT RESEMBLE REAL ONES (out of scope, listed only): fighters named exactly F-16C, KF-21, Su-35, F-22A; 스카이레인 172; 브롱코; 카레라스 9; 라이트닝 R6 / RR 1000 / H2; 한라; 카제 RE-7, GT-4, SX-6; 볼타 T (angular electric pickup) and 볼타 스파크; 모닝런; 포트 1톤; 토로 with 로쏘; 볼란테; 마레아 벨로; 토로 쿠네 (wedge V12). Racer name 올리버 스톤 equals a real film director (people names were not part of this step).\n\nSCRATCH FILES: /tmp/claude-0/s/410431808638/scratchpad/city/prop.py holds the full old-to-new tables (NEW_HU by kind in list order, NEW_B3 in index order, NEW_MISC) and the collision check; /tmp/claude-0/s/410431808638/scratchpad/city/hu.json and /tmp/claude-0/s/410431808638/scratchpad/city/b3.json hold the current lists."
+ },
+ {
+  "entries": [
+   {
+    "old": "해원시 / 해원",
+    "kind": "city",
+    "where_defined": "f/f.js many strings; zone fallback N5(...)||\"해원시\" (ss.py '바위산\"})'); HUD/branch fallback \"해원\" in Uk and ax (ss.py 'rx[e]||\"해원\"')",
+    "also_appears_in": "Title, f/site/*.md, docs/*.md, README.md, comic f/src/cmc.js:5,13,21, TV news (해원뉴스), weather map, song title 달려라 해원, multiplayer text f/src/u.js, ad.js (해원시 옥외광고, 해원시 보건소)",
+    "resembles_real": "Not web-searched on purpose (it is the project title). From memory: no Korean municipality has this name.",
+    "proposed": "KEEP 해원시",
+    "reason": "Game title; the task says to keep it."
+   },
+   {
+    "old": "은설시",
+    "kind": "town (north, on the snow range, about 720 m high)",
+    "where_defined": "f/site/assets/layout.json towns[0] (1365,-10238)",
+    "also_appears_in": "Not in code text. Shown at runtime by D5: HUD #rn and location strings o1() \"{town} · {road}\", toll-gate naming (name minus last character), ferry ticket list `${name}행` (hwfFY in f/src/fac.js, first 8 towns)",
+    "resembles_real": "Not searched. From memory: no real municipality.",
+    "proposed": "은령시",
+    "reason": "銀嶺 = silver ridge; fits a mountain city. Web search for 은령시/읍/면 found no real place. Ends in a one-character suffix, as the toll-gate code needs."
+   },
+   {
+    "old": "눈마루읍",
+    "kind": "town (north-east, 150-200 m, next to the rock mountains)",
+    "where_defined": "layout.json towns[1] (6825,-9188)",
+    "also_appears_in": "Same runtime uses as 은설시 (HUD, location string, toll gate, ferry ticket)",
+    "resembles_real": "Web search found no real place.",
+    "proposed": "높새읍",
+    "reason": "높새 = north-east wind, so the name tells the player where the town is. Web search found no real 높새읍."
+   },
+   {
+    "old": "황도시",
+    "kind": "town (east desert city)",
+    "where_defined": "layout.json towns[2] (12162,875)",
+    "also_appears_in": "Runtime uses as above; toll gate \"황도 요금소\" and the fallback list [,\"들샘\",\"황도\",\"북부\",\"남부\"] in uY (f/f.js, ss.py '\"들샘\",\"황도\"')",
+    "resembles_real": "From memory (not searched): 황도 is a real island/village in Taean (Anmyeon). Weak but real.",
+    "proposed": "볕마루시",
+    "reason": "볕마루 = sunny ridge; suits a desert city. Web search found no real place. My first idea 황원 was dropped because the search showed it is an old name of the Haenam area."
+   },
+   {
+    "old": "남사구읍",
+    "kind": "town (south-east desert)",
+    "where_defined": "layout.json towns[3] (12688,6388)",
+    "also_appears_in": "Runtime uses as above",
+    "resembles_real": "From memory: partly resembles 남사읍 (Yongin). Not searched.",
+    "proposed": "단샘읍",
+    "reason": "단샘 = sweet spring, an oasis town. Web search found no real 단샘읍."
+   },
+   {
+    "old": "초록시",
+    "kind": "town (south-west jungle city)",
+    "where_defined": "layout.json towns[4] (-11375,6475)",
+    "also_appears_in": "Runtime uses as above",
+    "resembles_real": "Not searched. From memory: none.",
+    "proposed": "우림시",
+    "reason": "우림 = rainforest; reads like a normal city name. Web search found no real 우림시."
+   },
+   {
+    "old": "늪내읍",
+    "kind": "town (west, edge of the jungle)",
+    "where_defined": "layout.json towns[5] (-12862,2275)",
+    "also_appears_in": "Runtime uses as above",
+    "resembles_real": "Web search found no real place.",
+    "proposed": "반딧골읍",
+    "reason": "Firefly valley; fits a wet forest edge. Web search found no real 반딧골. The old name is already original, so this one is low priority."
+   },
+   {
+    "old": "들샘시",
+    "kind": "town (west farmland city, end of the west highway)",
+    "where_defined": "layout.json towns[6] (-9275,-4375)",
+    "also_appears_in": "Runtime uses as above; toll gate \"들샘 요금소\" and the fallback list in uY",
+    "resembles_real": "Web search found no real place.",
+    "proposed": "노을벌시",
+    "reason": "Sunset plain: west + farmland. Web search found no real 노을벌. Old name is original; change is for variety (들샘/서들/북들/들녘/들판/들길 all share 들)."
+   },
+   {
+    "old": "서들읍",
+    "kind": "town (far west)",
+    "where_defined": "layout.json towns[7] (-12688,-350)",
+    "also_appears_in": "Runtime uses as above",
+    "resembles_real": "Not searched. From memory: none.",
+    "proposed": "풀내읍",
+    "reason": "Grass-scent; removes the direction prefix and the repeated 들 stem. Web search found no real 풀내읍."
+   },
+   {
+    "old": "북들읍",
+    "kind": "town (north-west grassland, 100-190 m)",
+    "where_defined": "layout.json towns[8] (-6388,-8138)",
+    "also_appears_in": "Runtime uses as above (not in the ferry list: only the first 8 towns are)",
+    "resembles_real": "Not searched. From memory: none.",
+    "proposed": "억새재읍",
+    "reason": "Silver-grass pass; suits upland grassland. Web search found no real 억새재."
+   },
+   {
+    "old": "동해항시",
+    "kind": "town (south-east coast)",
+    "where_defined": "layout.json towns[9] (9362,9188)",
+    "also_appears_in": "Runtime uses as above (not in the ferry list)",
+    "resembles_real": "YES, from memory (not searched): 동해항 is a real port in Donghae city, Gangwon. Must change.",
+    "proposed": "너울시",
+    "reason": "너울 = sea swell; coastal, original. Web search found no real 너울시."
+   },
+   {
+    "old": "설산 (zone 7)",
+    "kind": "zone / mountain",
+    "where_defined": "f/f.js N5 table (ss.py '7:\"설산\"'; decoded f.js @1956543)",
+    "also_appears_in": "As a common noun in about 15 lines: ad \"해원항공 / 설산까지 22분\", stock news \"설산 노선\", NPC lines (설산 전망대, 설산은 눈이 오면…, 설산행은…), sera mission \"설산 길목\"/\"설산까지 세라를 태워 주세요\", sightseeing flight (\"도시와 설산\", ring \"설산 전망\"), weather map, cheat teleport list",
+    "resembles_real": "Generic noun; no specific real place.",
+    "proposed": "은령 설산",
+    "reason": "Gives the range a proper name tied to 은령시 while keeping the noun 설산, so the existing dialogue lines stay correct without edits."
+   },
+   {
+    "old": "바위산 (zone 13)",
+    "kind": "zone / mountain",
+    "where_defined": "f/f.js N5 table",
+    "also_appears_in": "Location string only (o1)",
+    "resembles_real": "Generic.",
+    "proposed": "먹바위 능선",
+    "reason": "Ink-black rock ridge; a proper name instead of a bare noun."
+   },
+   {
+    "old": "동부사막 (zone 8)",
+    "kind": "zone / desert",
+    "where_defined": "f/f.js N5 table",
+    "also_appears_in": "Sign table sq 28 \"공항 · 동부사막 ↗\"; ad \"동부사막 드라이브\"; stock news \"동부사막 태양광 단지\"; flight mission \"동부사막 진료소\"; cheat list \"동부 사막\"; airfield and stadium names (separate entries); weather map \"사막\"",
+    "resembles_real": "Generic direction name; no specific real place.",
+    "proposed": "볕마루 사막",
+    "reason": "Named after its city (볕마루시); removes one of many 동부/서부/남부/북부 names. Sign 28 becomes \"공항 · 볕마루 ↗\"."
+   },
+   {
+    "old": "붉은 협곡 (zone 9)",
+    "kind": "zone / canyon",
+    "where_defined": "f/f.js N5 table",
+    "also_appears_in": "Flight mission \"저고도 협곡\" (generic)",
+    "resembles_real": "Descriptive; nothing specific.",
+    "proposed": "KEEP 붉은 협곡 (if a change is wanted: 주홍 협곡)",
+    "reason": "Already original and fits. 주홍 has no collision."
+   },
+   {
+    "old": "남부 밀림 (zone 10)",
+    "kind": "zone / jungle",
+    "where_defined": "f/f.js N5 table",
+    "also_appears_in": "Cheat list \"밀림\" (-9000,3300)",
+    "resembles_real": "Generic.",
+    "proposed": "여우비 밀림",
+    "reason": "The zone is actually in the south-west, so 남부 is misleading. 여우비 = sun shower."
+   },
+   {
+    "old": "화산섬 (zone 11)",
+    "kind": "zone / island",
+    "where_defined": "f/f.js N5 table; island geometry layout.json isl [-10850,13125,3062]",
+    "also_appears_in": "Warehouse pallet label \"섬\" (f/src/o.js:54), q.js:103 \"남동바다 비행장 근처 섬\" is a different island",
+    "resembles_real": "Generic.",
+    "proposed": "불뫼섬",
+    "reason": "불뫼 = fire mountain in native Korean; a proper name for the volcano island."
+   },
+   {
+    "old": "들판, 도심, 농경지, 해변, 숲, 항만·공단, 공항, 초원 (zones 0-6, 12)",
+    "kind": "zone (generic labels)",
+    "where_defined": "f/f.js N5 table",
+    "also_appears_in": "Location string o1(); bus stop menu \"도심\" (f/src/act.js:6); cheat list \"해변\"",
+    "resembles_real": "Common nouns.",
+    "proposed": "KEEP",
+    "reason": "They are land-type words, not names. Note: zone 3 \"해변\" also covers open sea."
+   },
+   {
+    "old": "해원순환고속도로",
+    "kind": "highway (ring, hi 0)",
+    "where_defined": "f/f.js hY[0] (ss.py 'hY=[')",
+    "also_appears_in": "Highway info signs (pY), nav step text, HUD road name via g.hwName / bl()",
+    "resembles_real": "Follows the real pattern \"<city> ring expressway\" but 해원 is fictional.",
+    "proposed": "KEEP",
+    "reason": "A ring road named after its city is natural; public infrastructure."
+   },
+   {
+    "old": "서부고속도로",
+    "kind": "highway (hi 1, to the west farmland city)",
+    "where_defined": "f/f.js hY[1]",
+    "also_appears_in": "Info signs, nav text, HUD",
+    "resembles_real": "From memory: same pattern as Seoul's 서부간선도로; not an exact match.",
+    "proposed": "하늬고속도로",
+    "reason": "하늬 = west wind. The four radial highways get the four native wind names, so each tells its direction. Web search found none of the four as a real highway."
+   },
+   {
+    "old": "동부고속도로",
+    "kind": "highway (hi 2, past the airport to the desert)",
+    "where_defined": "f/f.js hY[2]",
+    "also_appears_in": "Info signs, nav text, HUD",
+    "resembles_real": "From memory: pattern of 동부간선도로; not exact.",
+    "proposed": "샛바람고속도로",
+    "reason": "샛바람 = east wind."
+   },
+   {
+    "old": "북부고속도로",
+    "kind": "highway (hi 3, short spur north to (525,-5775))",
+    "where_defined": "f/f.js hY[3]",
+    "also_appears_in": "Info signs, nav text, HUD",
+    "resembles_real": "From memory: pattern of 북부간선도로; not exact.",
+    "proposed": "된바람고속도로",
+    "reason": "된바람 = north wind."
+   },
+   {
+    "old": "남부고속도로",
+    "kind": "highway (hi 4, spur to the port)",
+    "where_defined": "f/f.js hY[4]",
+    "also_appears_in": "Info signs, nav text, HUD",
+    "resembles_real": "From memory: close to 남부순환로 / 남해고속도로 pattern; not exact.",
+    "proposed": "마파람고속도로",
+    "reason": "마파람 = south wind."
+   },
+   {
+    "old": "서해원 / 동해원 / 북해원 / 남해원 분기점",
+    "kind": "junction",
+    "where_defined": "f/f.js uY: [,\"서해원\",\"동해원\",\"북해원\",\"남해원\"]; the same text is inside existing patches f/src/patch.js:379-382",
+    "also_appears_in": "Exit signs (L8), nav text, HUD",
+    "resembles_real": "Real naming convention (direction + city), fictional city.",
+    "proposed": "KEEP",
+    "reason": "Natural for junctions and keeps the existing patches valid. The only fault was the ring interchange also called 동해원; that one is renamed below."
+   },
+   {
+    "old": "동해원 나들목 (ring list slot 1)",
+    "kind": "interchange (ring, north-west at about (-1938,-2452))",
+    "where_defined": "f/f.js uY: t=[\"동해원\",\"항구\",\"남항\",\"버드나무\",\"서강\",\"산복\",\"은행나무\",\"새벽\",\"공장\",\"물레방아\"] (ss.py '\"동해원\",\"항구\",\"남항\"')",
+    "also_appears_in": "Exit signs, nav text, HUD (g.hwName)",
+    "resembles_real": "No, but it duplicates the east junction's name and sits in the north-west.",
+    "proposed": "윗나루 나들목",
+    "reason": "Upper ferry landing: it is the ring exit nearest the river on the upstream (north) side."
+   },
+   {
+    "old": "항구 나들목 (slot 2)",
+    "kind": "interchange (ring, north at about (1217,-2788))",
+    "where_defined": "f/f.js uY ring list",
+    "also_appears_in": "Exit signs, nav text, HUD",
+    "resembles_real": "Generic; wrong place (the port is in the south-west).",
+    "proposed": "잣골 나들목",
+    "reason": "Pine-nut valley; neutral name for the north side toward the hills."
+   },
+   {
+    "old": "남항 나들목 (slot 3)",
+    "kind": "interchange (ring, north-east at about (4731,-1135))",
+    "where_defined": "f/f.js uY ring list",
+    "also_appears_in": "Exit signs, nav text, HUD",
+    "resembles_real": "From memory: 남항 is a real port name (Busan, Incheon). Also wrong place.",
+    "proposed": "돌담 나들목",
+    "reason": "Stone wall; original and location-neutral."
+   },
+   {
+    "old": "버드나무 나들목 (slot 4)",
+    "kind": "interchange (ring, east at about (6282,2041))",
+    "where_defined": "f/f.js uY ring list",
+    "also_appears_in": "Exit signs, nav text, HUD; same stem as road 버드나무길 and sponsor 버드나무 커피 (f/src/k.js:26)",
+    "resembles_real": "Generic.",
+    "proposed": "아침뜰 나들목",
+    "reason": "Morning garden = east side; ends the triple use of 버드나무."
+   },
+   {
+    "old": "서강 나들목 (slot 5)",
+    "kind": "interchange (ring, south-east at about (4085,5246))",
+    "where_defined": "f/f.js uY ring list",
+    "also_appears_in": "Exit signs, nav text, HUD",
+    "resembles_real": "From memory: 서강 (Seoul, Mapo). Also means west river but sits south-east.",
+    "proposed": "갈밭 나들목",
+    "reason": "Reed field near the south-east shore."
+   },
+   {
+    "old": "산복 나들목 (slot 6)",
+    "kind": "interchange (ring, south-south-east at about (2972,5788))",
+    "where_defined": "f/f.js uY ring list",
+    "also_appears_in": "Exit signs, nav text, HUD",
+    "resembles_real": "From memory: 산복도로 is strongly tied to Busan. The spot is flat coast, not hillside.",
+    "proposed": "몽돌 나들목",
+    "reason": "Round beach pebbles; it is the exit next to the south beach."
+   },
+   {
+    "old": "은행나무 나들목 (slot 7)",
+    "kind": "interchange (ring, south-west at about (-2853,3278))",
+    "where_defined": "f/f.js uY ring list",
+    "also_appears_in": "Exit signs, nav text, HUD",
+    "resembles_real": "Generic.",
+    "proposed": "징검다리 나들목",
+    "reason": "Stepping stones; west bank side of the river."
+   },
+   {
+    "old": "새벽 / 공장 / 물레방아 나들목 (slots 8-10)",
+    "kind": "interchange (ring list, not used on the current map)",
+    "where_defined": "f/f.js uY ring list",
+    "also_appears_in": "Nowhere at present (my re-computation placed only 7 ring interchanges)",
+    "resembles_real": "Generic.",
+    "proposed": "솟대 / 찔레 / 방죽",
+    "reason": "Spare names so the list stays 10 long and never repeats a road name."
+   },
+   {
+    "old": "초원 나들목",
+    "kind": "interchange (west highway, about (-8021,-2153))",
+    "where_defined": "f/f.js uY: [,\"초원\",\"공항\",\"눈꽃\",\"바다\"] (decoded f.js @2074261)",
+    "also_appears_in": "Exit signs, nav text, HUD; same word as rest area 초원휴게소 and zone 초원",
+    "resembles_real": "Generic.",
+    "proposed": "제비뜰 나들목",
+    "reason": "Swallow field; ends the triple use of 초원."
+   },
+   {
+    "old": "공항 나들목 (and unused 눈꽃, 바다)",
+    "kind": "interchange (east highway, about (8037,828))",
+    "where_defined": "f/f.js uY radial list",
+    "also_appears_in": "Exit signs, nav text, HUD",
+    "resembles_real": "Generic.",
+    "proposed": "KEEP",
+    "reason": "Public facility name; 눈꽃 and 바다 are unused spare names and are original."
+   },
+   {
+    "old": "들샘 요금소 / 황도 요금소",
+    "kind": "toll gate (named after the nearest town)",
+    "where_defined": "Computed in uY from the town name minus its last character; fallback list [,\"들샘\",\"황도\",\"북부\",\"남부\"]",
+    "also_appears_in": "Toll roof sign, map point `${n} 요금소` (kind 톨), nav text",
+    "resembles_real": "See the towns.",
+    "proposed": "노을벌 요금소 / 볕마루 요금소 (automatic once the towns are renamed; also change the first two fallback entries)",
+    "reason": "Follows the town names."
+   },
+   {
+    "old": "북부 요금소",
+    "kind": "toll gate (north spur end, about (525,-5775))",
+    "where_defined": "f/f.js uY fallback list entry 3",
+    "also_appears_in": "Toll roof sign, map point, nav text",
+    "resembles_real": "Generic.",
+    "proposed": "서릿재 요금소",
+    "reason": "Frost pass: the gate where the road starts to climb toward the snow range."
+   },
+   {
+    "old": "남부 요금소",
+    "kind": "toll gate (at the port, about (-4627,8141))",
+    "where_defined": "f/f.js uY fallback list entry 4",
+    "also_appears_in": "Toll roof sign, map point, nav text",
+    "resembles_real": "Generic.",
+    "proposed": "해원항 요금소",
+    "reason": "It stands at the port, so the public-facility name is the natural one."
+   },
+   {
+    "old": "강변휴게소",
+    "kind": "rest area (east side of the ring, (5754,3809))",
+    "where_defined": "layout.json rest[0].n = \"강변\" (shown as `${n}휴게소`)",
+    "also_appears_in": "Rest-area signs (pY), g.hwName, map point (kind 휴), shop branch-name fallback in Uk",
+    "resembles_real": "From memory: generic, but strongly associated with Seoul (강변역, 강변북로). It is also not near the river (the river is west of downtown).",
+    "proposed": "먼동휴게소",
+    "reason": "먼동 = first light in the east; it is the east-side rest area."
+   },
+   {
+    "old": "솔밭휴게소",
+    "kind": "rest area (south side of the ring, (940,6224), beside the beach)",
+    "where_defined": "layout.json rest[1].n = \"솔밭\"",
+    "also_appears_in": "Same as above; same stem as road 솔밭길",
+    "resembles_real": "Generic (a park of this name exists in Seoul).",
+    "proposed": "조가비휴게소",
+    "reason": "Seashell: it is the rest area at the south beach."
+   },
+   {
+    "old": "들녘휴게소",
+    "kind": "rest area (west side of the ring, (-3411,-674))",
+    "where_defined": "layout.json rest[2].n = \"들녘\"",
+    "also_appears_in": "Same as above; mission place \"들녘 농가\" at (-5250,-3250) is a separate generic label and can stay",
+    "resembles_real": "Generic.",
+    "proposed": "느티울휴게소",
+    "reason": "Zelkova hamlet; reduces the 들 stem."
+   },
+   {
+    "old": "별마루휴게소",
+    "kind": "rest area (north side of the ring, (3054,-2182))",
+    "where_defined": "layout.json rest[3].n = \"별마루\"",
+    "also_appears_in": "Same as above; same stem as road 별마루길",
+    "resembles_real": "YES (web search): 별마로천문대 in Yeongwol is often written 별마루.",
+    "proposed": "별지기휴게소",
+    "reason": "Star-watcher; keeps the night-sky feel without the observatory name."
+   },
+   {
+    "old": "초원휴게소",
+    "kind": "rest area (west highway, (-5763,-1039))",
+    "where_defined": "layout.json rest[4].n = \"초원\"",
+    "also_appears_in": "Same as above",
+    "resembles_real": "Generic.",
+    "proposed": "보리밭휴게소",
+    "reason": "Barley field: it sits in the farmland, not in the grassland zone."
+   },
+   {
+    "old": "사막휴게소",
+    "kind": "rest area (east highway, (9956,969))",
+    "where_defined": "layout.json rest[5].n = \"사막\"",
+    "also_appears_in": "Same as above",
+    "resembles_real": "Generic.",
+    "proposed": "모랫재휴게소",
+    "reason": "Sand pass: the last stop before the desert city."
+   },
+   {
+    "old": "해원대로",
+    "kind": "road (name 0 of 16)",
+    "where_defined": "f/f.js $j[0] (ss.py '$j=[' / '해원대로\",\"달맞이길'); picked by df() with a position hash",
+    "also_appears_in": "HUD #rn, nav step text, map search, location string, shop branch names `${brand} ${road}점` (Uk), NPC and clerk lines",
+    "resembles_real": "No.",
+    "proposed": "KEEP",
+    "reason": "The one boulevard named after the city."
+   },
+   {
+    "old": "달맞이길",
+    "kind": "road (1)",
+    "where_defined": "f/f.js $j[1]",
+    "also_appears_in": "f/src/say.js:2 (hxvB list) and :45; f/src/sty.js:152 \"달맞이길 보존 구역\"; home \"달맞이 원룸\"; 달맞이식당 (story restaurant, business name); shop branch names",
+    "resembles_real": "YES, from memory (not searched): 달맞이길 is a famous road in Haeundae, Busan.",
+    "proposed": "달무리길",
+    "reason": "Moon halo: same mood, not the Busan road. Web search found no road of this name (a park named 달무리 exists in Gimhae). Dependent names should follow: 달무리 원룸, and the business-name job should decide 달맞이식당 (suggest 달무리식당)."
+   },
+   {
+    "old": "시장길",
+    "kind": "road (2)",
+    "where_defined": "f/f.js $j[2]",
+    "also_appears_in": "Cheat teleport \"시장길 밤거리\" (night street at (2406,2112), which does hash to this name); say.js:2; shop branch names",
+    "resembles_real": "Generic; exists in many towns.",
+    "proposed": "KEEP (if a change is wanted: 닷새장길)",
+    "reason": "Generic, and every town plausibly has one, so the scattered hash does not hurt."
+   },
+   {
+    "old": "중앙로",
+    "kind": "road (3)",
+    "where_defined": "f/f.js $j[3]",
+    "also_appears_in": "HUD, nav, map search, shop branch names",
+    "resembles_real": "YES, from memory: famous main streets in Daejeon and Daegu and many other cities.",
+    "proposed": "한마당로",
+    "reason": "한마당 = big open yard; original and works in any cell."
+   },
+   {
+    "old": "서강로",
+    "kind": "road (4)",
+    "where_defined": "f/f.js $j[4]",
+    "also_appears_in": "HUD, nav, map search, shop branch names",
+    "resembles_real": "YES, from memory: 서강로 in Mapo, Seoul.",
+    "proposed": "여울목로",
+    "reason": "River shallows; keeps the river feel without the Seoul name."
+   },
+   {
+    "old": "학교길",
+    "kind": "road (5)",
+    "where_defined": "f/f.js $j[5]",
+    "also_appears_in": "say.js:2; shop branch names",
+    "resembles_real": "Generic.",
+    "proposed": "KEEP (if a change is wanted: 글방길)",
+    "reason": "Generic and fits anywhere."
+   },
+   {
+    "old": "온빛로",
+    "kind": "road (6)",
+    "where_defined": "f/f.js $j[6]",
+    "also_appears_in": "say.js:2; shop branch names",
+    "resembles_real": "Web search found no real place.",
+    "proposed": "KEEP (if a change is wanted: 봄볕로)",
+    "reason": "Already original."
+   },
+   {
+    "old": "버드나무길",
+    "kind": "road (7)",
+    "where_defined": "f/f.js $j[7]",
+    "also_appears_in": "Shop branch names; sponsor 버드나무 커피 (k.js:26)",
+    "resembles_real": "Generic.",
+    "proposed": "KEEP (if a change is wanted: 미루나무길)",
+    "reason": "Fine once the interchange of the same name is renamed."
+   },
+   {
+    "old": "물레방아길",
+    "kind": "road (8)",
+    "where_defined": "f/f.js $j[8]",
+    "also_appears_in": "Shop branch names",
+    "resembles_real": "Generic.",
+    "proposed": "KEEP (if a change is wanted: 방앗골길)",
+    "reason": "Original enough; the interchange slot of the same name is renamed."
+   },
+   {
+    "old": "산복로",
+    "kind": "road (9)",
+    "where_defined": "f/f.js $j[9]",
+    "also_appears_in": "say.js:2; jian's line \"산복도로 끝까지\" in f/f.js; shop branch names",
+    "resembles_real": "From memory: 산복도로 is strongly tied to Busan's hillside roads. The central city is flat (about 7 m).",
+    "proposed": "구름재로",
+    "reason": "Cloud pass. Jian's line can become \"고갯길 끝까지\"."
+   },
+   {
+    "old": "새벽로",
+    "kind": "road (10)",
+    "where_defined": "f/f.js $j[10]",
+    "also_appears_in": "Shop branch names",
+    "resembles_real": "Generic.",
+    "proposed": "KEEP (if a change is wanted: 동틀녘로)",
+    "reason": "Original and location-neutral."
+   },
+   {
+    "old": "은행나무길",
+    "kind": "road (11)",
+    "where_defined": "f/f.js $j[11]",
+    "also_appears_in": "Shop branch names",
+    "resembles_real": "From memory: the tourist road in Asan is known by exactly this name. Generic tree name otherwise.",
+    "proposed": "모과나무길",
+    "reason": "Quince tree; same feel, no known landmark."
+   },
+   {
+    "old": "공장로",
+    "kind": "road (12)",
+    "where_defined": "f/f.js $j[12]",
+    "also_appears_in": "say.js:2; shop branch names",
+    "resembles_real": "Generic.",
+    "proposed": "대장간로",
+    "reason": "Smithy road; the hash puts this name in cells with no factories, and an old-trade name fits any town."
+   },
+   {
+    "old": "항구로",
+    "kind": "road (13)",
+    "where_defined": "f/f.js $j[13]",
+    "also_appears_in": "say.js:2; shop branch names. Separate from the rumour \"밤에 항구 쪽으로…\" (say.js:37), which means the port itself",
+    "resembles_real": "Generic.",
+    "proposed": "해바라기로",
+    "reason": "The hash makes this the main street of the desert city 23 km inland; a location-neutral name is needed."
+   },
+   {
+    "old": "별마루길",
+    "kind": "road (14)",
+    "where_defined": "f/f.js $j[14]",
+    "also_appears_in": "Shop branch names",
+    "resembles_real": "YES (web search): see 별마루휴게소.",
+    "proposed": "초롱꽃길",
+    "reason": "Bellflower; no shared stem with the renamed rest area."
+   },
+   {
+    "old": "솔밭길",
+    "kind": "road (15)",
+    "where_defined": "f/f.js $j[15]",
+    "also_appears_in": "say.js:2; banner \"경축 솔밭길 재개발 확정\" (f/src/ad.js:5); shop branch names",
+    "resembles_real": "Generic.",
+    "proposed": "솔바람길",
+    "reason": "Pine breeze; separates it from the rest area. The banner text follows."
+   },
+   {
+    "old": "들길 (class 5 roads) and \"N번길\" suffix",
+    "kind": "road (generic)",
+    "where_defined": "f/f.js df()",
+    "also_appears_in": "HUD, nav",
+    "resembles_real": "Generic.",
+    "proposed": "KEEP",
+    "reason": "Not a name."
+   },
+   {
+    "old": "해원국제공항",
+    "kind": "airport",
+    "where_defined": "layout.json airs[0].n; also sign table sq 23, f/src/fac.js:91, f/src/act.js:6, f/src/e.js:78, f/src/ad.js",
+    "also_appears_in": "Story place \"해원국제공항 비행교육원\" (jA), bus stop menu, flight menu, airliner prompt \"해원국제공항으로 갈까요?\", flight map label (n.js:64 shortens it to 해원국제)",
+    "resembles_real": "No (fictional city).",
+    "proposed": "KEEP",
+    "reason": "Public facility named after the city, as the task says."
+   },
+   {
+    "old": "동부사막비행장",
+    "kind": "airfield (east desert, (13912,-1225..2187))",
+    "where_defined": "layout.json airs[1].n",
+    "also_appears_in": "Flight missions in f/f.js (\"동부사막비행장에 내리세요/착륙하세요\"); f/src/q.js:73,75 (\"동부사막 비행장\", \"동부사막비행장에 착륙하…\"); flight map label",
+    "resembles_real": "No.",
+    "proposed": "신기루비행장",
+    "reason": "Mirage. Keeps the 비행장 suffix that n.js:64 strips for the map label."
+   },
+   {
+    "old": "서부초원비행장",
+    "kind": "airfield (west grassland, (-12425,-6125..-2975))",
+    "where_defined": "layout.json airs[2].n",
+    "also_appears_in": "Flight map label, flight menu",
+    "resembles_real": "No.",
+    "proposed": "종다리비행장",
+    "reason": "Skylark, a grassland bird."
+   },
+   {
+    "old": "남부해안비행장",
+    "kind": "airfield (south-west coast near the port, (-5625,5825..7825))",
+    "where_defined": "layout.json airs[3].n",
+    "also_appears_in": "Flight map label, flight menu",
+    "resembles_real": "No.",
+    "proposed": "갯바람비행장",
+    "reason": "Sea-shore wind."
+   },
+   {
+    "old": "북부고원비행장",
+    "kind": "airfield (north-east, (6625,-7225..-5225))",
+    "where_defined": "layout.json airs[4].n",
+    "also_appears_in": "Flight map label, flight menu",
+    "resembles_real": "No. The ground there is only about 18 m high, so 고원 (plateau) does not fit.",
+    "proposed": "솔개비행장",
+    "reason": "Kite (the bird); suits the foot of the mountains."
+   },
+   {
+    "old": "남동바다비행장",
+    "kind": "airfield (south-east coast, (7550,10650..12650))",
+    "where_defined": "layout.json airs[5].n",
+    "also_appears_in": "f/src/q.js:103,106 (\"남동바다 비행장 근처 섬\", \"바다 관문\"); flight map label",
+    "resembles_real": "No.",
+    "proposed": "물마루비행장",
+    "reason": "물마루 = the far line of the sea."
+   },
+   {
+    "old": "서남밀림비행장",
+    "kind": "airfield (south-west jungle, (-12125,3625..5625))",
+    "where_defined": "layout.json airs[6].n",
+    "also_appears_in": "Flight map label, flight menu",
+    "resembles_real": "No.",
+    "proposed": "소나기비행장",
+    "reason": "Rain shower; pairs with 여우비 밀림 without repeating it."
+   },
+   {
+    "old": "해원항 / 해원항 여객터미널",
+    "kind": "port",
+    "where_defined": "f/src/fac.js:8 (여객터미널), f/src/act.js:6 (bus stop)",
+    "also_appears_in": "f/src/ad.js (해원항 새벽 4시, 해원항 불꽃축제, 해원항을 지도에 표시); manual f/src/gd.js:67 (항구 시장, 항구 낚시); ferry ticket menu",
+    "resembles_real": "No.",
+    "proposed": "KEEP",
+    "reason": "Public facility named after the city."
+   },
+   {
+    "old": "해원경찰서, 해원종합병원, 해원지방법원, 해원 시청, 해원시 보건소, 주민센터, 구청",
+    "kind": "public facility",
+    "where_defined": "f/f.js sign table sq 5,6; f/work/m3/Hu.r (hosp, cop); story places jA(); f/src/ad.js; f/src/q.js:18; f/src/sty.js:131",
+    "also_appears_in": "Missions, TV news (\"해원 시청 앞 연결\"), flyers, NPC lines",
+    "resembles_real": "No.",
+    "proposed": "KEEP",
+    "reason": "Public facilities named after their city."
+   },
+   {
+    "old": "해원 전통시장, 수산시장 직판장, 해원 면세점, 강변공원",
+    "kind": "public market / park",
+    "where_defined": "f/src/ad.js:3-5 (전통시장, 강변공원); f/src/fac.js:38,46,73,76,83",
+    "also_appears_in": "Manual text (수산시장, 면세점) in f/site/*.md",
+    "resembles_real": "Generic.",
+    "proposed": "KEEP",
+    "reason": "Generic or named after the city."
+   },
+   {
+    "old": "중앙 변전소, 서부 변전소, 항만 변전소, 정수장",
+    "kind": "utility (season 2 missions)",
+    "where_defined": "f/src/q.js:17, 136, 161",
+    "also_appears_in": "Mission objectives",
+    "resembles_real": "Generic.",
+    "proposed": "KEEP",
+    "reason": "Utilities are normally named by direction."
+   },
+   {
+    "old": "해원타워 (also called 대영타워)",
+    "kind": "tower (tw_land at (1440,2057); one building with two names)",
+    "where_defined": "f/f.js sign table sq 20; story place \"대영그룹 해원타워\" in jA(); home \"해원타워 펜트하우스\" in `as`; f/src/e.js:43,71,77 use \"대영타워\" for the same building (se.dohyun.b)",
+    "also_appears_in": "About 13 story lines; f/src/sty.js:87,107,130; say.js:37 rumour; sightseeing flight ring \"해원타워\"",
+    "resembles_real": "No.",
+    "proposed": "KEEP 해원타워, and change the five \"대영타워\" texts in e.js to 해원타워",
+    "reason": "Landmark named after the city and used all through the story. One building should have one name."
+   },
+   {
+    "old": "한빛타워",
+    "kind": "tower (tw_ell near (1100,700); head office of 한빛에너지)",
+    "where_defined": "f/src/q.js:18 (hwqTw)",
+    "also_appears_in": "f/src/q.js:135-137 (mission title and objectives), say.js:37 rumour; the company name 한빛에너지/한빛 appears in q.js:2,3,42-129,173",
+    "resembles_real": "YES (web search): 한빛탑 is the landmark tower of Daejeon Expo park. From memory 한빛 is also a real power-plant name.",
+    "proposed": "빛고리타워",
+    "reason": "Ring of light. The tower must follow the company, so the business-name job should rename 한빛에너지 with the same stem (suggest 빛고리에너지; chapter title \"한빛\" and mission \"한빛 그랑프리\" follow). Web search found no real 빛고리타워."
+   },
+   {
+    "old": "바다호텔",
+    "kind": "hotel building",
+    "where_defined": "f/f.js sign table sq 22 and ad list oq",
+    "also_appears_in": "f/src/q.js:86-87 (mission), sponsor wall f/src/r.js:22",
+    "resembles_real": "Generic; small hotels of this name probably exist (not searched).",
+    "proposed": "물비늘호텔",
+    "reason": "물비늘 = glitter on water. Web search found no real hotel of this name."
+   },
+   {
+    "old": "해원마을",
+    "kind": "apartment complex",
+    "where_defined": "f/f.js sign table sq 21; home \"해원마을 24평 아파트\" in `as`",
+    "also_appears_in": "Home purchase menu",
+    "resembles_real": "No.",
+    "proposed": "은방울마을 (home: 은방울마을 24평 아파트)",
+    "reason": "Cuts one of about twenty 해원- names. The home key in the save (M.home) is a key, not this text."
+   },
+   {
+    "old": "달맞이 원룸",
+    "kind": "home",
+    "where_defined": "f/f.js `as` (ss.py '달맞이 원룸')",
+    "also_appears_in": "Home menu",
+    "resembles_real": "See 달맞이길.",
+    "proposed": "달무리 원룸",
+    "reason": "Follows the road."
+   },
+   {
+    "old": "만곡 저택 / 만곡",
+    "kind": "home and neighbouring place",
+    "where_defined": "f/f.js `as` (\"만곡 저택\", \"해안 언덕의 저택\")",
+    "also_appears_in": "TV \"해원 FC 대 만곡 유나이티드\"; weather map \"만곡\"",
+    "resembles_real": "Web search found no real place.",
+    "proposed": "KEEP",
+    "reason": "Original and used consistently."
+   },
+   {
+    "old": "언덕길 단독주택, 푸른동네 아파트",
+    "kind": "home / apartment (flyer)",
+    "where_defined": "f/f.js `as`; f/src/ad.js:3-5",
+    "also_appears_in": "Home menu; flyer \"역세권 1,204세대 분양\"",
+    "resembles_real": "Generic.",
+    "proposed": "KEEP",
+    "reason": "Original, generic."
+   },
+   {
+    "old": "카지노 해원",
+    "kind": "facility",
+    "where_defined": "f/src/fac.js:5",
+    "also_appears_in": "Bus stop \"카지노 앞\" (act.js:6), manual gd.js:63, flyers ad.js, f/site/*.md",
+    "resembles_real": "No.",
+    "proposed": "KEEP (business-name job may decide otherwise)",
+    "reason": "It is a business; left to that job to avoid two jobs renaming the same thing."
+   },
+   {
+    "old": "해원 해안 서킷",
+    "kind": "circuit",
+    "where_defined": "f/f.js t1[0].n (ss.py '해원 해안 서킷')",
+    "also_appears_in": "f/src/patch.js:58 \"해원 서킷\"; ad \"해원 그랑프리\"; dialogue \"해안 서킷\"",
+    "resembles_real": "No.",
+    "proposed": "물보라 서킷 (patch.js:58 label follows; 해원 그랑프리 stays as the race name)",
+    "reason": "Sea spray; cuts a 해원- name. Dialogue saying \"해안 서킷\" stays correct as a description."
+   },
+   {
+    "old": "설원 링",
+    "kind": "circuit",
+    "where_defined": "f/f.js t1[1].n",
+    "also_appears_in": "Mission title \"설원 링\", harin's line \"설원 링에서 진짜로 붙자\", dialogue \"눈밭 서킷\"",
+    "resembles_real": "No.",
+    "proposed": "KEEP (if a change is wanted: 눈보라 링)",
+    "reason": "Already original."
+   },
+   {
+    "old": "동부사막 스타디움",
+    "kind": "circuit",
+    "where_defined": "f/f.js t1[2].n",
+    "also_appears_in": "Mission title \"동부사막 스타디움\"",
+    "resembles_real": "No.",
+    "proposed": "회오리 스타디움",
+    "reason": "Whirlwind; follows the removal of 동부사막."
+   },
+   {
+    "old": "항구 서킷 진입로, 도심 서킷 진입로, 외곽 서킷 진입로",
+    "kind": "circuit gate",
+    "where_defined": "f/src/k.js:78",
+    "also_appears_in": "Map points; manual mentions \"서킷과 도심 연결\"",
+    "resembles_real": "Generic.",
+    "proposed": "KEEP",
+    "reason": "Descriptive labels."
+   },
+   {
+    "old": "Bus stops: 도심, 해원항, 해원국제공항, 카지노 앞, 병원, 체육관",
+    "kind": "bus stop",
+    "where_defined": "f/src/act.js:6; sign table sq 25 \"버스정류장\"",
+    "also_appears_in": "Bus job text (N번째 정류장, 종점)",
+    "resembles_real": "Generic.",
+    "proposed": "KEEP",
+    "reason": "Stops named after public facilities."
+   },
+   {
+    "old": "Direction signs \"해원시내 ↑\" and \"공항 · 동부사막 ↗\"",
+    "kind": "road sign",
+    "where_defined": "f/f.js sign table sq 27, 28",
+    "also_appears_in": "Roadside sign texture",
+    "resembles_real": "No.",
+    "proposed": "Keep 27; 28 becomes \"공항 · 볕마루 ↗\"",
+    "reason": "Follows the desert rename."
+   },
+   {
+    "old": "Mission and flight labels: 강변, 서쪽 언덕, 설산 전망, 설산 길목, 동부사막 진료소, 사막 관문, 바다 관문, 들녘 농가, 북쪽 마을",
+    "kind": "mission label",
+    "where_defined": "f/f.js flight missions (ss.py '서쪽 언덕'), sera mission; f/src/q.js:73,75,103,106,165",
+    "also_appears_in": "Objective text and map markers",
+    "resembles_real": "Generic.",
+    "proposed": "Keep all except \"동부사막 진료소\" -> \"볕마루 진료소\"",
+    "reason": "Only the one that contains a renamed region needs to follow."
+   },
+   {
+    "old": "Cheat teleport list: 시장길 밤거리, 설산, 동부 사막, 밀림, 해변",
+    "kind": "menu label",
+    "where_defined": "f/f.js tJ() (ss.py '\"동부 사막\"')",
+    "also_appears_in": "Operator menu only",
+    "resembles_real": "Generic.",
+    "proposed": "시장길 밤거리, 은령 설산, 볕마루 사막, 여우비 밀림, 해변",
+    "reason": "Follows the zone names."
+   },
+   {
+    "old": "Weather map labels: 설산, 해원, 만곡, 사막",
+    "kind": "TV screen text",
+    "where_defined": "f/f.js (ss.py '[\"설산\",150,86')",
+    "also_appears_in": "TV weather screen",
+    "resembles_real": "Generic.",
+    "proposed": "은령, 해원, 만곡, 볕마루",
+    "reason": "A weather map normally shows place names; ties the new names in."
+   },
+   {
+    "old": "서울 (two lines)",
+    "kind": "real place mention",
+    "where_defined": "f/f.js TV drama line \"서울로 간다는 말, 왜 이제 해?\" (built app offset about 2166778) and sera's line \"서울에선 이런 거 못 봤는데\" (about 2346595)",
+    "also_appears_in": "TV drama, dialogue",
+    "resembles_real": "YES: the real city.",
+    "proposed": "\"먼 데로 간다는 말, 왜 이제 해?\" and \"전에 살던 데선 이런 거 못 봤는데\"",
+    "reason": "The only real place names found in spoken text."
+   }
+  ],
+  "notes": "Read-only inventory. Nothing in /home/user/wt-city or /home/user/- was changed, nothing was built, and nothing was run in the game or a browser. Every position and \"which name lands where\" statement comes from reading layout.json and the decoded app text with my own scripts, not from watching the game.\n\nWHAT IS RECOMMENDED\n- Must change (real place or landmark): 동해항시, 달맞이길, 중앙로, 서강로, 별마루 (road and rest area), 한빛타워, 남항 나들목, and the two 서울 lines. Weaker real links: 황도시, 남사구읍, 산복로, 은행나무길, 강변휴게소.\n- Change for fit or variety: the five highways' direction names, the ring interchange list (names do not match where they stand, and 동해원 is used twice), direction-named airfields and zones, and a few of the roughly twenty 해원- names (해원마을, 해원 해안 서킷).\n- Kept: 해원시, public facilities named after it, 해원대로, 해원순환고속도로, the four junctions, 해원타워, 만곡, and generic labels.\n\nTHINGS THE IMPLEMENTER MUST KNOW\n1. Road names are not geographic. df() picks one of 16 names from a position hash over 1700 m cells (e.nm is never set), so each name appears in 4 to 9 scattered cells, including distant towns. Swapping names cannot make them fit a district; that is why the proposals for roads are location-neutral. A per-town or per-cell name table would be new code.\n2. Town names must keep a one-character suffix (시/읍): toll gates are named with name.slice(0,-1). Town names also feed the HUD, location strings and ferry tickets (first 8 towns). They live only in f/site/assets/layout.json (towns, rest, airs); either edit that asset or rename after load in a module.\n3. Airfield names should keep the 비행장 / 국제공항 suffix: f/src/n.js:64 strips it for the flight-map label.\n4. Road names flow into shop branch names (`${brand} ${road}점` in Uk), map search and clerk lines, and f/src/say.js:2 (hxvB) repeats eight of them and must be edited by hand: 달맞이길, 산복로, 솔밭길, 공장로, 항구로.\n5. f/src/patch.js:379-382 and 385 already contain the junction list and 휴게소/분기점 text. Junctions are kept, so those patches stay valid, but any new P() on the same area must be matched against the current text with ss.py.\n6. Sign textures shrink long text automatically (the painter scales the font when text is wider than 90% of the cell), so longer names should fit; not checked on screen.\n7. The navigation voice only says distance and turn type; no place name is spoken.\n8. Saves: shop memory is keyed by building index, homes by key, lap records by index. I found no save data keyed by a place name, but did not check every field. Old news or bill text already stored in a save will keep the old names.\n9. 설산 is used as a common noun in about 15 lines; the proposal \"은령 설산\" keeps those lines correct.\n\nCOLLISION CHECK\nEvery proposed stem (and every \"if a change is wanted\" alternative) was searched in the built app text, layout.json, f/src, f/work/m3, f/site/*.md, docs and README: zero hits each, and no proposal contains another. 은령 is used twice on purpose (은령시 and 은령 설산), as is 볕마루 (city, desert, toll gate).\n\nRESEMBLANCE CHECKS\n- Web-searched (generic words only, no project details): 별마루, 한빛탑, 만곡, 눈마루, 온빛로, 들샘/늪내 for existing names; 은령, 황원 (rejected: old name of Haenam), 달무리길, 우림시/노을벌/너울시, 볕마루, 높새읍/단샘읍/풀내읍/억새재/반딧골, 빛고리타워/물비늘호텔/은방울마을, and the four wind highways for proposals. \"No result\" is weak evidence, not proof.\n- From memory only, not searched: 달맞이길, 서강로, 중앙로, 산복도로, 은행나무길, 동해항, 황도, 남사읍, 강변, 남항, the Seoul arterial-road pattern, and all other proposals (interchanges, rest areas, roads, airfields, circuits).\n- 해원시 itself was deliberately not searched because it is the project title.\n\nFOR THE BUSINESS-NAME JOB (not decided here)\n한빛에너지 (tower follows it), 대영그룹, 달맞이식당 (depends on the road rename), 강변 카페, 버드나무 커피, 해원은행, 해원일보, 해원항공, 해원물류, 해원 FC, 카지노 해원, and shop names that contain real places: 서울내과, 달구벌막창, 연세수학, 경희당한의원, 한라 모터사이클 / 한라 딩고, 만리장성 반점, 동해 조선.\n\nNOT FOUND IN THE GAME\nNo named bridges, tunnels, rivers, squares, stations, beaches or lighthouse: the river, bay, lighthouse and southern islands exist as geometry without names.\n\nScratch files (search tools and saved lists): /tmp/claude-0/s/410431808638/scratchpad/city/pl"
+ }
+]
