@@ -1,0 +1,14 @@
+from t import *
+with P() as p:
+    p.dpr(1280,720,1); p.load(); p.ev(open('boot2.js').read()); p.ev(open('lib.js').read())
+    e=lambda js:print(p.ev('async()=>{const h=HW;try{'+js+'}catch(e){return String(e.stack||e).slice(0,400)}}'),flush=True)
+    e('''h.emit('tp',{x:700,z:900});h.close();h.G.inside=null;h.S.cheat=false;h.S.flags.nocop=0;h.S.flags.god=1;h.S.money=1e9;h.S.weps={rifle:400,gun:90,c4:5};h.G.wep='rifle';h.G.sp=20;const o=h.W.shops.find(s=>s.t==='s_conv');window.O=o;const c=o.m.use,[x,z]=h.x_('en')(o,c[0],c[2]);await go(x,z,o.y);const[a,k]=h.x_('en')(o,o.m.clerk[0],o.m.clerk[2]);h.P.h=h.P.yaw=Math.atan2(a-h.P.p.x,k-h.P.p.z);await R(90);return JSON.stringify([o.nm,document.querySelector('#pr').innerText,h.peds.filter(p=>p.clerk).length])''')
+    p.pg.mouse.move(640,360); p.pg.mouse.down(button='right'); e('''await R(40);const a=document.querySelector('#pr').innerText;const m=h.S.money;const f=h.x_('Xo').x;f&&f();await R(60*7);return JSON.stringify([a,h.S.money-m,h.G.want,h.S.rob])'''); p.ev('()=>shot()'); p.shot('k1'); p.pg.mouse.up(button='right')
+    e('''h.peds.filter(q=>q.cop).forEach(q=>q.dead=1);await car('car_sed');const T=h.W.shops.find(s=>s.shop==='tune');const[x,z]=h.x_('en')(T,T.m.use[0],T.m.use[2]);await go(x,z,T.y);h.G.want=3;h.x_('ki').length=0;await R(20);const a=document.querySelector('#pr').innerText;h.x_('Xo').x?.();await sl(900);await R(20);return JSON.stringify([a,h.G.want])''')
+    e('''await foot();h.x_('hwxBzM')();document.querySelectorAll('#mn [data-i]')[0].click();await sl(50);const a=document.querySelector('#mn').innerText;h.S.day+=2;h.x_('Rs')();const m=h.S.money;document.querySelectorAll('#mn [data-i]')[0].click();const b=[h.S.money-m,h.S.biz];h.close();return JSON.stringify([a.slice(0,200),b])''')
+    e('''const B=h.x_('hwxHB');const g=B[3];await go(g.x+14,g.z,h.W.ground(g.x,g.z)+1);await R(60);await shot();return JSON.stringify([B.length,g,h.x_('hwxMk').length])'''); p.shot('k2')
+    e('''const g=h.x_('hwxHB')[3];const m=h.S.money;await go(g.x+1,g.z);await R(60);return [h.S.money-m,JSON.stringify(h.S.hbag)]''')
+    p.pg.keyboard.press('CapsLock'); e('await R(2);const t=[h.G.spO,h.G.spG];await R(700);return JSON.stringify([t,h.G.spO,h.G.spG])')
+    p.pg.keyboard.down('`'); e('await R(2);return h.G.spO'); p.pg.keyboard.up('`')
+    e('''h.G.spO=false;h.start(h.x_('hwxSky')());await R(10);await sl(900);await R(300);return h.P.v.y'''); p.pg.keyboard.down('Space'); e('await R(3);return h.P.par'); p.pg.keyboard.up('Space'); e('h.HW;await R(240);await shot();return [h.P.p.y,h.P.v.y,h.P.par].join()'); p.shot('k3')
+    e('''const m=h.HUD.marks[0];h.P.p.x=m.x+2;h.P.p.z=m.z+2;for(let i=0;i<20&&h.Q.on;i++){h.P.p.y-=30*(h.P.p.y>150);h.P.p.x=m.x+2;h.P.p.z=m.z+2;h.P.v.x=h.P.v.z=0;await R(200,()=>{h.P.p.x=m.x+2;h.P.p.z=m.z+2;return !h.Q.on})}return JSON.stringify([St(),h.G.dead])''')

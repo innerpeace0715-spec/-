@@ -1,0 +1,5 @@
+from base import *
+with P() as p:
+    start(p)
+    print(p.ev("""async()=>{const h=HW,x=h.x_,o=[];for(const t of ['villa','tw_ell','tw_slab','tw_round','factory','house']){const L=x('is').filter(b=>b.t===t).sort((a,b)=>Math.hypot(a.x-900,a.z-1100)-Math.hypot(b.x-900,b.z-1100)),b=L[1];const r=[];for(const a of [0,1.57,3.14,4.71]){const X=b.x+Math.sin(b.h+a)*30,Z=b.z+Math.cos(b.h+a)*30;h.P.p.set(b.x+Math.sin(b.h+a)*26,b.y+.1,b.z+Math.cos(b.h+a)*26);h.W.stream(b.x,b.y,b.z,true);const q=h.P.p.clone();let k=0;for(;k<200;k++){q.x-=Math.sin(b.h+a)*.12;q.z-=Math.cos(b.h+a)*.12;const s={x:q.x,z:q.z};x('ty')(q,.34,1.7);if(Math.hypot(q.x-s.x,q.z-s.z)>.05)break}r.push((26-k*.12).toFixed(1))}o.push(t+' '+b.w+'x'+b.d+' stop '+r.join('/'))}return o}"""))
+    print(p.ev("""async()=>{const h=HW,x=h.x_,L=x('is').filter(b=>b.t==='villa').sort((a,b)=>Math.hypot(a.x-900,a.z-1100)-Math.hypot(b.x-900,b.z-1100)),b=L[1];await go(b.x+Math.sin(b.h)*5,b.z+Math.cos(b.h)*5,b.y);h.P.yaw=b.h+2.5;x('yt').h=undefined;h.G.cine=null;await R(60);await shot();return [h.P.p.y-b.y,h.P.p.x-b.x]}""")); p.shot('u0')

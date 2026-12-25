@@ -1,0 +1,7 @@
+P1=macro(1,.53,.55,.45,.6);P2=macro(0,.52,.4,.42,.55);P3=macro(1,.85,.4,.55,.4);P4=macro(0,.9,.4,.6,.3)
+person(-.55,P1,'young_asian_male','short02','eyebrow001','male_casualsuit04','shoes05',(.10,.08,.07))
+person(-.18,P2,'young_asian_female','toigo_blunt_bob_with_bangs','eyebrow010','female_casualsuit01','shoes03',(.12,.08,.06))
+person(.18,P3,'old_asian_male','short04','eyebrow002','male_worksuit01','shoes02',(.5,.5,.5))
+person(.55,P4,'old_asian_female','short01','eyebrow011','female_elegantsuit01','shoes04',(.6,.6,.6))
+z=.69
+cam((0,-2.9,z),(0,0,z-.02),62)

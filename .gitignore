@@ -1,0 +1,10 @@
+ext/
+cmu/
+w/prof/
+w/*.png
+hum/out/
+bl/out/
+__pycache__/
+node_modules/
+*.log
+f/work/app.ko.js

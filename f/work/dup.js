@@ -1,0 +1,2 @@
+const acorn=require('acorn'),fs=require('fs');const F=process.argv.slice(2),S={};for(const f of F){const a=acorn.parse(fs.readFileSync(f,'utf8'),{ecmaVersion:'latest',allowReturnOutsideFunction:true,sourceType:'script'});for(const n of a.body){if(n.type==='FunctionDeclaration')(S[n.id.name]||=[]).push(f);if(n.type==='VariableDeclaration')for(const d of n.declarations)d.id.name&&(S[d.id.name]||=[]).push(f)}}
+for(const k in S)if(S[k].length>1)console.log('DUP',k,S[k].join())

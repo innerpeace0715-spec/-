@@ -1,0 +1,12 @@
+from base import *
+import json
+with P() as p:
+  start(p,640,360)
+  print('\n'.join(p.ev("""async()=>{const x=HW.x_,yi=x('yi'),mn=x('mn'),pn=x('pn'),te=x('te'),Ue=x('Ue'),ty=x('ty'),o=[],G=x('hxrG'),Ic=x('hxrIc'),y8=x('y8');let n=0,steps=[],blk=[];
+   const path=(a,da,b,db)=>{/* a 의 끝(da 방향)에서 b 로 */const L=[],la=x('w1')(a)-1,P=[];for(let k=70;k>=0;k-=2){const s=da>0?a.len-(a.t1)-k:a.t0+k;if(s<0||s>a.len)continue;const f=te(a,s,-da*y8(a,la),{});L.push([f.x,f.y,f.z])}const S=L[L.length-1];const B=[];for(let k=0;k<=70;k+=2){const s=db>0?b.t0+k:b.len-b.t1-k;if(s<0||s>b.len)continue;const f=te(b,s,-db*y8(b,x('w1')(b)-1),{});B.push([f.x,f.y,f.z])}const E=B[0],d=Math.hypot(E[0]-S[0],E[2]-S[2]),m=Math.ceil(d/2),Sp=L[Math.max(0,L.length-3)],Eq=B[Math.min(2,B.length-1)];const u=[S[0]-Sp[0],S[2]-Sp[2]],v=[Eq[0]-E[0],Eq[2]-E[2]],lu=Math.hypot(...u)||1,lv=Math.hypot(...v)||1;for(let k=1;k<m;k++){const t=k/m,q=1-t,c1=[S[0]+u[0]/lu*d*.36,S[2]+u[1]/lu*d*.36],c2=[E[0]-v[0]/lv*d*.36,E[2]-v[1]/lv*d*.36];L.push([q*q*q*S[0]+3*q*q*t*c1[0]+3*q*t*t*c2[0]+t*t*t*E[0],S[1]+(E[1]-S[1])*t,q*q*q*S[2]+3*q*q*t*c1[1]+3*q*t*t*c2[1]+t*t*t*E[2]])}return L.concat(B)};
+   for(const i in G){const M=mn[i];for(const A of M)for(const B of M){if(A===B)continue;/* A 로 들어와 B 로 나감 */if(A.e.ow&&A.e.ow===A.d||B.e.ow&&B.e.ow!==B.d)continue;const ha=te(A.e,A.d>0?Math.min(40,A.e.len):A.e.len-40,0,{}).h+(A.d>0?Math.PI:0),hb=te(B.e,B.d>0?Math.min(40,B.e.len):B.e.len-40,0,{}).h+(B.d>0?0:Math.PI),an=Math.abs(x('ke')(hb-ha));if(Ic.has(+i)&&an>.9||an>2.2)continue;n++;const L=path(A.e,-A.d,B.e,B.d);let py=null,ms=0,mb=0,w=null;for(const q of L){const y=Ue(q[0],q[2],q[1]+1.2,.8);if(py!==null)ms=Math.max(ms,Math.abs(y-py));py=y;const e={x:q[0],y:y+.3,z:q[2]},r=ty(e,.95,1.1);const m=Math.hypot(e.x-q[0],e.z-q[2]);if(m>mb){mb=m;w=[q[0]|0,q[2]|0,r&&(r.t||r.rail)]}}
+     if(ms>.38)steps.push(`마디${i} ${A.e.i}→${B.e.i} 턱 ${ms.toFixed(2)}`);if(mb>.05)blk.push(`마디${i} ${A.e.i}(${A.e.c})→${B.e.i}(${B.e.c}) 막힘 ${mb.toFixed(2)} ${w}`)}}
+   o.push(`길목 ${n}개, 턱 ${steps.length}, 막힘 ${blk.length}`,...steps.slice(0,12),...blk.slice(0,20));
+   // 길찾기: 도심에서 고속도로 건너 먼 곳까지
+   const lr=x('lr');for(const [a,b] of [[[875,1125],[4000,5600]],[[875,1125],[-9000,-4500]],[[6500,2200],[-3500,2500]],[[4000,5600],[875,1125]]]){const r=lr(a[0],a[1],b[0],b[1]);o.push('길 '+a+' → '+b+' '+(r?(r.len/1000).toFixed(1)+'km':'없음'))}
+   o.push('이름 '+Object.keys(G).filter(i=>Ic.has(+i)).map(i=>x('ax')(i)+(x('hxrJ')[i]!==undefined?'분기점':'')).join(', '));o.push('요금소 '+x('cx').length);return o}""")))

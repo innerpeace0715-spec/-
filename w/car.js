@@ -1,0 +1,2 @@
+([m,x,z])=>{const h=HW;h.emit('tp',{x,z});h.close();h.G.inside=null;let best=null,bd=1e9;for(const e of h.W.edges){if(e.c>1)continue;const i=(e.n>>1)*3,d=Math.hypot(e.P[i]-x,e.P[i+2]-z);if(d<bd){bd=d;best=e}}
+ const a=h.W.at(best,best.len/2,-best.hw*.4,{});const c=new h.Car(m,a.x,a.y,a.z,a.h);c.p.y=a.y+c.sp.cg+.05;h.phys.push(c);h.G.car=c;h.G.mode='car';h.P.p.copy(c.p);h.W.stream(a.x,a.y,a.z,true);window.K=c;return [best.i,best.c,best.lm]}

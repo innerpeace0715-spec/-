@@ -1,0 +1,10 @@
+from base import *
+import sys
+W,H,M=int(sys.argv[1]),int(sys.argv[2]),sys.argv[3]
+with P() as p:
+    start(p,W,H); p.ev(open('bot.js').read())
+    print(p.ev("""async()=>{const h=HW,x=h.x_,S=h.P;const Pe=x('Pe')();for(const k in x('ee'))if(k!=='fist')Pe[k]=x('ee')[k].gun?120:3;x('L0')('k2');await R(10);x('L0')('g17');await R(5);x('L0')('awm');await R(5);const t=performance.now();x('hxwO')('q');for(let i=0;i<60&&x('hxw').Q.length;i++)await sl(60);await R(3);const c=document.querySelector('#arm .bx').getBoundingClientRect();return [performance.now()-t|0,c.width,c.height,document.querySelector('#arm .bd').scrollHeight,document.querySelector('#arm .bd').clientHeight]}"""));p.shot('ar'+M+'1')
+    print(p.ev("""async()=>{const x=HW.x_;document.querySelector('#arm [data-m=d]').click();for(let i=0;i<150&&x('hxw').Q.length;i++)await sl(60);return [document.querySelectorAll('#arm .ro').length,document.querySelector('#arm .de').scrollWidth-document.querySelector('#arm .de').clientWidth]}"""));p.shot('ar'+M+'2')
+    print(p.ev("""async()=>{const x=HW.x_,h=HW;x('hxwX')();await R(5);const a=[h.G.wheel,h.G.ui,x('ri')()];delete x('Pe')().hk416;h.S.cheat=0;h.S.flags.ammo=0;const s=x('Nn').find(s=>s.shop==='guns');x('Y0')(s);await sl(300);for(let i=0;i<150&&x('hxw').Q.length;i++)await sl(60);return [a,!!document.querySelector('#arm'),h.G.ui]}"""));p.shot('ar'+M+'3')
+    print(p.ev("""async()=>{const x=HW.x_,h=HW,L=[];const c=q=>{const b=document.querySelector('#arm '+q);b&&b.click();return !!b};const m=h.S.money;L.push(c('[data-see=hk416]'),c('[data-get]'),(h.S.money-m)/1e4,x('Pe')().hk416,x('ri')());const m2=h.S.money,a2=x('Pe')().hk416;L.push(c('.am [data-buy]'),(h.S.money-m2)/1e4,x('Pe')().hk416-a2);L.push(c('[data-mod]'));await sl(300);L.push(document.querySelector('#mn').innerText.slice(0,60),!!document.querySelector('#arm'));x('qt')();await sl(400);L.push('다시',!!document.querySelector('#arm'),x('hxw').k);for(let i=0;i<50&&x('hxw').Q.length;i++)await sl(60);return L}"""));p.shot('ar'+M+'4')
+    print(p.ev("""async()=>{const x=HW.x_,h=HW;x('hxwX')();await R(5);return [h.G.ui,h.G.wheel,h.G.errN||0,document.body.className]}"""))

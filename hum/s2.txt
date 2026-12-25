@@ -1,0 +1,23 @@
+PM=macro(1,.53,.55,.45,.62);PF=macro(0,.52,.4,.42,.62)
+L=[o['id'] for o in CAT['outfits']];print(len(L),L)
+H=[h['id'] for h in CAT['hair']]
+def body(P,sk,x,dele):
+    keep=[i for i,f in enumerate(FV) if all(RG[f]!=255) and not all(v in dele for v in f)]
+    mesh('sk',P,[FV[i].tolist() for i in keep],[FU[i].tolist() for i in keep],UV,mat('sk','skin_%s.jpg'%sk,rough=.5),x)
+k0=int(sys.argv[6]);mode=sys.argv[7]
+if mode=='o':
+    for n,i in enumerate(L[k0:k0+9]):
+        it=item('outfits',i);f='Male' not in it['tags'] and not i.startswith('male');P=PF if f else PM;x=(n-4)*.95
+        q=prox(it['file'],P);mt=it['material'];mesh('o',q['V'],q['F'],q['U'],q['uv'],mat('o',mt['diffuse'],mt.get('normal'),True,.8),x);d=set(q['dele'].tolist())
+        body(P,'young_asian_female' if f else 'young_asian_male',x,d)
+    cam((0,-9,.0),(0,0,-.02),42)
+else:
+    for n,i in enumerate(H[k0:k0+12]):
+        it=item('hair',i);f=n%2;P=PF;x=(n%6-2.5)*.36;q=prox(it['file'],P);mt=it['material'];z=(n//6)*-.42
+        q['V'][:,1]+=z*10;P=P.copy();P[:,1]+=z*10
+        mesh('h',q['V'],q['F'],q['U'],q['uv'],mat('h',mt.get('dye'),mt.get('normal'),True,.5,tint=(.16,.11,.09)),x)
+        keep=[i for i,f in enumerate(FV) if all(RG[f]<=1)];mesh('sk',P,[FV[i].tolist() for i in keep],[FU[i].tolist() for i in keep],UV,mat('sk','skin_young_asian_female.jpg',rough=.5),x)
+        for k,v in(('eyebrows','eyebrow010'),):
+            q=prox(item(k,v)['file'],P);mesh('e',q['V'],q['F'],q['U'],q['uv'],mat('e',item(k,v)['material']['diffuse'],alpha=True),x)
+        q=prox(CAT['eyeMesh'],P);mesh('ey',q['V'],q['F'],q['U'],q['uv'],mat('ey','eyes_brown.png',rough=.06,alpha=True),x)
+    cam((0,-3.4,.5),(0,0,.5),52)

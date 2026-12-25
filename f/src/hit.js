@@ -1,0 +1,22 @@
+/* ===== 충돌 범위: 물건마다 실제 모양에서 뽑은 상자들로 막는다 =====
+ 모델의 삼각형을 무릎에서 머리 높이까지 잘라 격자에 찍고, 막힌 칸만 네모로 묶는다. 정류장 안은 비고 기둥과 유리만 막힌다 */
+var hxqC={},hxqNo=/^(tree|palm|lamp|pole|signal|cactus|deadtree|cone|bush|strlt|rail|n_man|n_bol|n_hyd|light_h|wt|boat|parasol|a_tra)/,hxqTop=1.75;
+function hxqSh(t){let q=hxqC[t];if(q!==void 0)return q;hxqC[t]=null;if(hxqNo.test(t))return null;let G_;try{G_=Ws(t)}catch{}let P=G_?.attributes?.position;if(!P){delete hxqC[t];return null}
+ let I=G_.index,n=I?I.count:P.count,x0=1e9,x1=-1e9,z0=1e9,z1=-1e9,V=i=>{let k=I?I.getX(i):i;return[P.getX(k),P.getY(k),P.getZ(k)]},T=[];
+ for(let i=0;i<n;i+=3){let a=V(i),b=V(i+1),c=V(i+2),lo=Math.min(a[1],b[1],c[1]),hi=Math.max(a[1],b[1],c[1]);if(lo>hxqTop||hi<.22)continue;if(t==="crane"&&Math.max(Math.abs(a[2]),Math.abs(b[2]))>16)continue;T.push([a,b,c,lo,hi]);for(let p of[a,b,c]){x0=Math.min(x0,p[0]);x1=Math.max(x1,p[0]);z0=Math.min(z0,p[2]);z1=Math.max(z1,p[2])}}
+ if(!T.length)return null;let c=Math.max(.08,Math.max(x1-x0,z1-z0)/90),ox=x0-c*1.5,oz=z0-c*1.5,W=Math.ceil((x1-ox)/c)+2,D=Math.ceil((z1-oz)/c)+2,A=new Uint8Array(W*D),hY=0;
+ for(let y of[.25,.45,.7,1,1.35,1.7])for(let[a,b,d,lo,hi]of T){if(lo>y||hi<y)continue;let q_=[];for(let[u,v]of[[a,b],[b,d],[d,a]]){if((u[1]-y)*(v[1]-y)>0||u[1]===v[1])continue;let s=(y-u[1])/(v[1]-u[1]);q_.push([u[0]+(v[0]-u[0])*s,u[2]+(v[2]-u[2])*s])}if(q_.length<2)continue;hY=Math.max(hY,y);let L=Math.hypot(q_[1][0]-q_[0][0],q_[1][1]-q_[0][1]),k=Math.ceil(L/(c*.5))+1;for(let j=0;j<=k;j++){let X=Math.floor((q_[0][0]+(q_[1][0]-q_[0][0])*j/k-ox)/c),Z=Math.floor((q_[0][1]+(q_[1][1]-q_[0][1])*j/k-oz)/c);X>=0&&Z>=0&&X<W&&Z<D&&(A[Z*W+X]=1)}}
+ let F_=new Uint8Array(W*D),st=[0];F_[0]=1;while(st.length){let k=st.pop(),X=k%W,Z=k/W|0;for(let[a,b]of[[1,0],[-1,0],[0,1],[0,-1]]){let u=X+a,w=Z+b;if(u<0||w<0||u>=W||w>=D)continue;let l=w*W+u;if(!F_[l]&&!A[l]){F_[l]=1;st.push(l)}}}
+ let R=[],S_=F_.map(v=>v?0:1),H=new Int32Array(W);for(;;){let best=0,br=null;H.fill(0);for(let z=0;z<D;z++){for(let X=0;X<W;X++)H[X]=S_[z*W+X]?H[X]+1:0;let s=[];for(let X=0;X<=W;X++){let h=X<W?H[X]:0,p=X;while(s.length&&s[s.length-1][1]>=h){let[u,v]=s.pop(),a=v*(X-u);if(a>best){best=a;br=[u,z-v+1,X-u,v]}p=u}s.push([p,h])}}if(best<1||R.length&&best*c*c<.004||R.length>=26)break;for(let z=0;z<br[3];z++)for(let X=0;X<br[2];X++)S_[(br[1]+z)*W+br[0]+X]=0;R.push([ox+(br[0]+br[2]/2)*c,oz+(br[1]+br[3]/2)*c,br[2]*c/2,br[3]*c/2])}
+ let far=0;for(let r of R)far=Math.max(far,Math.hypot(Math.abs(r[0])+r[2],Math.abs(r[1])+r[3]));return hxqC[t]=R.length?{R,far,h:hY+.15}:null}
+/* 한 점(반지름 t)을 물건 밖으로 민다. 부딪히면 참 */
+function hxqPu(e,t,q,X,Z,h,s){let dx=e.x-X,dz=e.z-Z,m=q.far*s+t;if(dx>m||dx<-m||dz>m||dz<-m)return!1;let C=Math.cos(h),D=Math.sin(h),x=(dx*C-dz*D)/s,z=(dx*D+dz*C)/s,r=t/s,hit=!1;for(let b of q.R){let u=x-b[0],w=z-b[1],p=b[2]+r-Math.abs(u),o=b[3]+r-Math.abs(w);if(p<=0||o<=0)continue;
+  /* 모서리는 둥글게 돌아 나간다 */let cu=Math.abs(u)-b[2],cw=Math.abs(w)-b[3];if(cu>0&&cw>0){let d=Math.hypot(cu,cw);if(d>=r)continue;x=b[0]+Math.sign(u)*(b[2]+cu/d*r);z=b[1]+Math.sign(w)*(b[3]+cw/d*r)}else if(p<o)x=b[0]+Math.sign(u||1)*(b[2]+r);else z=b[1]+Math.sign(w||1)*(b[3]+r);hit=!0}
+ if(!hit)return!1;e.x=X+(x*C+z*D)*s;e.z=Z+(-x*D+z*C)*s;return!0}
+function hxqIn(x,y,z,o){let q=hxqSh(o.t||o.k);if(!q||y>o.y+q.h*(o.s||1)&&y>o.y+(o.ht||0)||y<o.y-.3)return!1;let s=o.s||1,dx=x-o.x,dz=z-o.z,m=q.far*s;if(dx>m||dx<-m||dz>m||dz<-m)return!1;let C=Math.cos(o.h),D=Math.sin(o.h),u=(dx*C-dz*D)/s,w=(dx*D+dz*C)/s;return q.R.some(b=>Math.abs(u-b[0])<b[2]&&Math.abs(w-b[1])<b[3])}
+/* 둘레의 물건 전부: 길거리 시설, 게시판·쓰레기통 같은 거리 물건 */
+function hxqAll(e,t,o,n,car){let s=null;Dp(e.x,e.z,14,r=>{if(r.down)return;let dx=e.x-r.x,dz=e.z-r.z,q=hxqSh(r.t);if(q){if(!(o<r.y+Math.max(q.h*r.s,Math.min(r.ht||9,2.4))&&o+n>r.y))return;hxqPu(e,t,q,r.x,r.z,r.h||0,r.s||1)&&(s=r);return}if(!r.r)return;let f=r.r+t;if(dx>f||dx<-f)return;let l=Math.hypot(dx,dz);if(l<f&&o<r.y+r.ht&&o+n>r.y){let h=l>.001?f/l:0;e.x=r.x+(h?dx*h:f);e.z=r.z+dz*h;s=r}});
+ if(g.q>=.7&&g.mode!=="jet")for(let E of hwaNear(e.x,e.z)){let L=hwaE.get(E.i);if(L)for(let q of L){let dx=e.x-q.x,dz=e.z-q.z;if(dx>5||dx<-5||dz>5||dz<-5||o>q.y+2.4||o+n<q.y)continue;let h=hxqSh(q.k);h&&hxqPu(e,t,h,q.x,q.z,q.h,1)&&(s=hxqRg)}}return s}
+var hxqRg={x:0,z:0};
+/* 사람도 물건을 통과하지 않는다: 옆으로 비켜 간다 */
+function hxqPd(d){let a=d.p.x,b=d.p.z;if(!hxqAll(d.p,.17,d.p.y,1.6))return!1;let m=Math.hypot(d.p.x-a,d.p.z-b);if(m>1.2){d.p.x=a;d.p.z=b;return!1}return!0}
