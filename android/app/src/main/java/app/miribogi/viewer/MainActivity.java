@@ -467,6 +467,10 @@ public class MainActivity extends Activity {
     /** 뒤로 가기: 화면에 열려 있는 것(대화상자·찾기·문서)부터 닫고, 닫을 것이 없으면 앱을 뒤로 보낸다(끄지 않는다). */
     @Override
     public void onBackPressed() {
+        if (full != null) {   // 동영상을 화면 가득 띄운 중: 그것만 닫는다
+            web.evaluateJavascript("document.fullscreenElement&&document.exitFullscreen()", null);
+            return;
+        }
         web.evaluateJavascript("(function(){try{return !!(window.__androidBack&&window.__androidBack())}catch(e){return false}})()",
                 v -> { if (!"true".equals(v)) moveTaskToBack(true); });
     }

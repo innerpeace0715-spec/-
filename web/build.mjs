@@ -41,7 +41,7 @@ const manifest = {
 fs.writeFileSync(path.join(out, "manifest.webmanifest"), JSON.stringify(manifest, null, 2));
 
 // 서비스 워커: 앱 화면은 미리 담아 두고(오프라인에서도 열림), 나머지(pdf.js·글자 인식 데이터 등)는 처음 쓸 때 담는다.
-const shell = ["./", "index.html", "app.js", "docs.js", "web.js", "ocr.js", "dewarp.js", "drag.js", "edit.js", "editsheet.js", "pack.js", "pdftext.js", "memo.js", "hypua.js", "touch.js", "pdfkey.js", "vendor/xlsx.min.js", "style.css", "icon.png", "icon-192.png", "icon-512.png", "manifest.webmanifest", "vendor/pdf.min.js", "vendor/pdf.worker.min.js"];
+const shell = ["./", "index.html", "app.js", "docs.js", "web.js", "ocr.js", "dewarp.js", "drag.js", "edit.js", "editsheet.js", "pack.js", "pdftext.js", "memo.js", "hypua.js", "touch.js", "pdfkey.js", "old.js", "vendor/xlsx.min.js", "style.css", "icon.png", "icon-192.png", "icon-512.png", "manifest.webmanifest", "vendor/pdf.min.js", "vendor/pdf.worker.min.js"];
 fs.writeFileSync(path.join(out, "sw.js"), `// 자동 생성(web/build.mjs) — 버전 ${version}
 const CACHE = "miribogi-${version}";
 const SHELL = ${JSON.stringify(shell)};
