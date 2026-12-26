@@ -1,6 +1,7 @@
 // 미리보기: PDF·이미지·문서·동영상을 열고, 보고, 표시하는 뷰어.
 import * as pdfjs from "./vendor/pdf.min.js";
-import { readZip, looksHevc, recentHandles, rememberHandle, forgetHandle, fileFromHandle, saveBlob } from "./web.js";
+import { readZip, looksHevc, recentHandles, rememberHandle, forgetHandle, fileFromHandle, saveBlob, DROID, appFile, pickedInApp } from "./web.js";
+import { installTouch } from "./touch.js";
 import { installDrag, toLines } from "./drag.js";
 import { installMemo } from "./memo.js";
 import { toHtml, sanitize, FRAME_CSS, OFFICE_EXT, HTML_EXT, TEXT_EXT, kindName, looksText, readBook, lib as loadLib } from "./docs.js";
@@ -10,7 +11,9 @@ const VENDOR = new URL("./vendor/", import.meta.url).href;
 
 const T = window.__TAURI__ ?? null;          // 브라우저에서 열면 null (시험용 대체 경로 사용)
 const PEEK = new URLSearchParams(location.search).has("peek");   // 빠른 미리보기 창
-const WEB = !T;   // 크롬북 등 브라우저에 설치한 웹 앱(파일은 파일 객체·핸들로 다룬다)
+const WEB = !T;   // 크롬북 등 브라우저에 설치한 웹 앱과 갤럭시 탭 앱(파일은 파일 객체·핸들로 다룬다)
+const SAVED_IN = DROID ? " 내 파일의 ‘다운로드 › 미리보기’ 폴더에 있습니다." : "";
+const DEVICE = DROID ? "갤럭시 탭" : "크롬북";
 const BASE = 96 / 72;                        // 100%에서 PDF 1pt가 차지하는 CSS 픽셀
 const MAX_PIXELS = 16e6;                     // 쪽 하나에 쓰는 캔버스 픽셀 상한
 const FONT = '"Segoe UI", "Malgun Gothic", "맑은 고딕", sans-serif';
@@ -323,8 +326,9 @@ let arcNext = null, arcFrom = null;
 let webHandle = null;   // 크롬북: 지금 연 파일의 자리(덮어쓰지 않으려고)
 let webFile = null;   // 크롬북: 지금 연 파일 객체(내려받기용)
 /** 크롬북: 파일 핸들로 열고 최근 항목에 기억한다. */
+const isMedia = (name) => MEDIA_EXT.includes(extOf(name));
 async function openHandle(h) {
-  try { return await openFileObject(await fileFromHandle(h), h); }
+  try { return await openFileObject(await fileFromHandle(h, isMedia), h); }
   catch (e) { toast(`파일을 열 수 없습니다. (${e?.message ?? e})`); }
 }   // 다음에 열 파일이 든 압축 파일 / 지금 파일이 든 압축 파일
 /** 압축 파일: 임시 폴더에 자동으로 풀고 안의 파일 목록을 보여 준다. 파일이 하나뿐이면 곧바로 그 파일을 연다. */
@@ -352,7 +356,7 @@ async function openArchiveWeb(file, bytes, seq) {
   const take = async (f) => new File([await f.get()], f.name.split("/").pop(), { lastModified: file.lastModified });
   const act = {
     open: async (f) => { try { const inner = await take(f); arcNext = file; openFileObject(inner); } catch (e) { toast(`풀 수 없습니다. (${e?.message ?? e})`); } },
-    dl: async (f) => { try { const n = await saveBlob(new Blob([await f.get()]), f.name.split("/").pop()); if (n) toast(`‘${n}’에 내려받았습니다.`, 3200); } catch (e) { toast(`내려받을 수 없습니다. (${e?.message ?? e})`, 5000); } },
+    dl: async (f) => { try { const n = await saveBlob(new Blob([await f.get()]), f.name.split("/").pop()); if (n) toast(`‘${n}’에 내려받았습니다.${SAVED_IN}`, SAVED_IN ? 5000 : 3200); } catch (e) { toast(`내려받을 수 없습니다. (${e?.message ?? e})`, 5000); } },
     unpack: window.showDirectoryPicker ? () => unpackWeb(file, files) : null,
     unpackLabel: "폴더에 모두 풀기", unpackTip: "고른 폴더 안에 같은 이름의 폴더를 만들어 모두 풉니다",
   };
@@ -461,7 +465,7 @@ function downItems() {
   const stem = (S.name ?? "파일").replace(/\.[^.]+$/, "");
   if (WEB && webFile && S.kind) items.push([arcFrom ? "이 파일 내려받기" : "원본 파일 내려받기", arcFrom ? `압축 파일(${srcName(arcFrom)}) 안에서 꺼내 저장` : "같은 파일의 사본을 다른 곳에 저장", async () => {
     m.hidden = true;
-    try { const n = await saveBlob(webFile, webFile.name); if (n) toast(`‘${n}’에 내려받았습니다.`, 3200); } catch (e) { toast(`내려받을 수 없습니다. (${e?.message ?? e})`, 5000); }
+    try { const n = await saveBlob(webFile, webFile.name); if (n) toast(`‘${n}’에 내려받았습니다.${SAVED_IN}`, SAVED_IN ? 5000 : 3200); } catch (e) { toast(`내려받을 수 없습니다. (${e?.message ?? e})`, 5000); }
   }]);
   if (S.path && !/miribogi-screen\.bmp$/i.test(S.path)) items.push([arcFrom ? "이 파일 내려받기" : "원본 파일 내려받기", arcFrom ? `압축 파일(${baseName(arcFrom)}) 안에서 꺼내 저장` : "같은 파일의 사본을 다른 곳에 저장", () => downloadFile(S.path, S.name)]);
   if (S.kind === "media" && S.convFile) items.push(["재생용 MP4로 내려받기", "어디서나 재생되는 H.264 형식으로 바꾼 파일", () => downloadFile(S.convFile, `${stem} (H.264).mp4`)]);
@@ -559,10 +563,10 @@ async function openFileObject(file, handle = null) {
   if (handle) rememberHandle(handle).then(showRecent);
   try {
     if (ARC_EXT.includes(ext)) {
-      if (!["zip", "jar", "apk", "vsix", "nupkg", "xpi", "whl"].includes(ext)) return showInfo(file.name, null, info, "크롬북 버전은 zip 압축만 풀 수 있습니다. 7z·rar 등은 크롬북 파일 앱에서 풀어 주세요.");
+      if (!["zip", "jar", "apk", "vsix", "nupkg", "xpi", "whl"].includes(ext)) return showInfo(file.name, null, info, `${DEVICE} 버전은 zip 압축만 풀 수 있습니다. 7z·rar 등은 ${DROID ? "내 파일" : "크롬북 파일"} 앱에서 풀어 주세요.`);
       return await openArchiveWeb(file, new Uint8Array(await file.arrayBuffer()), seq);
     }
-    if (MEDIA_EXT.includes(ext)) return openMedia(URL.createObjectURL(file), file.name, null, AUDIO_EXT.includes(ext), info, true);
+    if (MEDIA_EXT.includes(ext)) return openMedia(file.url ?? URL.createObjectURL(file), file.name, null, AUDIO_EXT.includes(ext), info, true);
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (HTML_EXT.includes(ext)) await openHtml(bytes, ext, file.name, null, seq);
     else if (ext === "pdf" || IMAGE_EXT.includes(ext)) await openBytes(bytes, file.name, null, seq, ext);
@@ -780,7 +784,7 @@ function ensurePage(p) {
 async function openHtml(bytes, ext, name, path, seq = ++openSeq, noteOverride = null, noteMs = 5000) {
   const { html, note: baseNote, raw, wide: isWide } = await toHtml(bytes, ext);
   fresh(seq);
-  const note = noteOverride ?? baseNote;
+  const note = noteOverride ?? (WEB ? baseNote?.replace(/^(Word|Excel|PowerPoint)[가이] 없어 /, "") : baseNote);   // 크롬북·태블릿에는 Office가 있을 수 없으니 그 말은 뺀다
   resetDoc("html", name, path);
   S.ext = extOf(name) in NOT_EDITABLE || EDITABLE.includes(extOf(name)) ? extOf(name) : ext;
   const wide = isWide ? " wide" : "";
@@ -1121,8 +1125,8 @@ async function mediaFail(name, path, info, errs, convErr, seq) {
   let msg;
   if (hevc) msg = "HEVC(H.265)로 저장된 동영상인데 재생할 수 있게 바꾸지 못했습니다. 기본 앱(곰플레이어 등)으로 열어 보세요. 트레이 메뉴의 진단 로그에 원인이 남아 있습니다.";
   else msg = `이 PC에서는 이 형식${named.length ? `(${named.join(" · ")})` : "(코덱)"}을 재생할 수 없습니다. 기본 앱으로 열어 보세요.`;
-  if (WEB && errs.some((x) => /HEVC/.test(x))) msg = "HEVC(H.265)로 저장된 동영상입니다(아이폰 촬영 영상 등). 이 기기의 크롬은 HEVC 영상을 풀 수 없습니다. 크롬북 ‘갤러리’ 앱으로 열어 보세요.";
-  else if (WEB) msg = "이 기기의 크롬에서는 이 동영상·소리 형식(예: 아이폰 HEVC 영상)을 재생할 수 없습니다. 크롬북 ‘갤러리’ 앱으로 열어 보세요.";
+  if (WEB && errs.some((x) => /HEVC/.test(x))) msg = "HEVC(H.265)로 저장된 동영상입니다(아이폰 촬영 영상 등). 이 기기에서는 이 화면으로 HEVC 영상을 풀 수 없습니다. " + (DROID ? "갤럭시 탭의 ‘비디오 플레이어’ 앱으로 열어 보세요." : "크롬북 ‘갤러리’ 앱으로 열어 보세요.");
+  else if (WEB) msg = "이 기기에서는 이 동영상·소리 형식을 이 화면으로 재생할 수 없습니다. " + (DROID ? "갤럭시 탭의 ‘비디오 플레이어’ 앱으로 열어 보세요." : "크롬북 ‘갤러리’ 앱으로 열어 보세요.");
   showInfo(name, path, info, msg);
 }
 
@@ -1905,10 +1909,10 @@ function armHold(p) {
   }, 550);
 }
 
-let drag = null;
+let drag = null, touch = { pen: () => false, pinching: () => false, frame() {} };
 const later = (f) => { if (drag && !drag.raf) { const d = drag; d.raf = requestAnimationFrame(() => { d.raf = 0; f(); }); } };
 pagesEl.addEventListener("pointerdown", (e) => {
-  if (e.button !== 0 || !e.target.classList?.contains("ov") || drag) return;
+  if (e.button !== 0 || !e.target.classList?.contains("ov") || drag || touch.pinching()) return;
   const p = S.pages[e.target.parentElement.dataset.i];
   const tool = S.tool;
   if (tool === "pen" || tool === "hl") {
@@ -1983,6 +1987,16 @@ function dragMove(e) {
   }
 }
 
+/** 하던 그리기·지우기·옮기기를 없던 일로 한다(두 손가락으로 확대하기 시작했을 때). */
+function cancelDrag() {
+  if (!drag) return;
+  const d = drag, p = d.p; drag = null;
+  clearTimeout(d.hold); cancelAnimationFrame(d.raf);
+  if (d.tool === "pen" || d.tool === "hl") { p.live = null; closeLive(p); }
+  else if (d.tool === "eraser") { p.annots = d.before; drawOverlay(p); }
+  else if (d.tool === "region") { p.lasso = null; drawOverlay(p); }
+  else { p.live = null; p.editing = null; drawOverlay(p); }
+}
 function endDrag(e) {
   if (!drag || (e?.pointerId !== undefined && drag.id !== undefined && e.pointerId !== drag.id)) return;   // 다른 손가락을 뗀 것
   const d = drag; drag = null;
@@ -2327,7 +2341,7 @@ function pickedText() {
 async function saveText(text, name) {
   const bytes = new TextEncoder().encode("\ufeff" + text);
   try {
-    if (!T) { const n = await saveBlob(new Blob([bytes], { type: "text/plain" }), name + ".txt"); if (n) toast(`‘${n}’에 저장했습니다.`, 3200); return; }
+    if (!T) { const n = await saveBlob(new Blob([bytes], { type: "text/plain" }), name + ".txt"); if (n) toast(`‘${n}’에 저장했습니다.${SAVED_IN}`, SAVED_IN ? 5000 : 3200); return; }
     const own = await T.core.invoke("save_dir").catch(() => "");
     const to = await T.dialog.save({ defaultPath: (own ? own.replace(/[\\/]?$/, "\\") : "") + name + ".txt", filters: [{ name: "TXT", extensions: ["txt"] }] });
     if (!to) return;
@@ -3009,6 +3023,7 @@ async function keySettings() {
 
 /** 문서 칸(iframe) 안에서도 Ctrl+휠로 확대·축소한다(휠은 칸 안으로 가서 바깥에서는 못 받는다). */
 function frameWheel() {
+  touch.frame(frame.contentWindow);
   frame.contentWindow?.addEventListener("wheel", (e) => {
     if (!e.ctrlKey) return;
     e.preventDefault();
@@ -3667,7 +3682,7 @@ async function save(only = null) {
       const n = await saveBlob(blob, name, webHandle);
       if (!n) { $("toast").hidden = true; return; }
       if (S.docEdit && token === S.docToken) S.savedFile = new File([blob], n);
-      toast(`‘${n}’에 저장했습니다. 원본은 그대로입니다.${done}`, done ? 7000 : 3600);
+      toast(`‘${n}’에 저장했습니다. 원본은 그대로입니다.${done}${SAVED_IN}`, done || SAVED_IN ? 7000 : 3600);
     }
     if (!only && token === S.docToken && version === S.edits) setDirty(false);   // 저장하는 사이에 더 고쳤으면 그대로 둔다
   } catch (e) {
@@ -3678,7 +3693,7 @@ window.__buildOutput = buildOutput; // 시험 스크립트용
 
 // ───────────────────────── 인쇄 ─────────────────────────
 async function printDoc() {
-  if (S.kind === "html") return frame.contentWindow.print();
+  if (S.kind === "html") return DROID ? toast("문서 형식은 갤럭시 탭 버전에서 인쇄할 수 없습니다. PDF와 사진은 인쇄할 수 있습니다.", 5000) : frame.contentWindow.print();
   if (!S.pages.length) return;
   closeEditor(true);
   const box = $("print"), token = S.docToken, urls = [];
@@ -3696,12 +3711,43 @@ async function printDoc() {
     }
     $("toast").hidden = true;
     window.addEventListener("afterprint", () => { box.replaceChildren(); urls.forEach((u) => URL.revokeObjectURL(u)); }, { once: true });
-    window.print();
+    if (DROID) DROID.print(S.name || "미리보기"); else window.print();   // 갤럭시 탭: 앱이 인쇄 창을 띄우고, 끝나면 afterprint를 알린다
   } catch (e) {
     toast(`인쇄할 수 없습니다. (${e?.message ?? e})`);
   }
 }
 window.__preparePrint = printDoc;
+
+// ───────────────────────── 갤럭시 탭(안드로이드 앱)과 주고받기 ─────────────────────────
+function installApp() {
+  document.body.classList.add("droid");
+  /** 다른 앱(내 파일·공유)에서 건넨 파일을 연다. o: { name, url, uri, size, modified, keep } */
+  const take = async (o) => {
+    try { await openFileObject(await appFile(o, isMedia(o.name)), o.keep ? { name: o.name, uri: o.uri } : null); }
+    catch (e) { toast(`파일을 열 수 없습니다. (${e?.message ?? e})`); }
+  };
+  window.__androidOpen = take;
+  try { const first = JSON.parse(DROID.pending() || "null"); if (first) take(first); } catch {}
+  /** 뒤로 가기: 열려 있는 것부터 하나씩 닫는다. 닫을 것이 없으면 false(앱이 뒤로 물러난다). */
+  window.__androidBack = () => {
+    const dlg = $("dlg");
+    if (dlg.open) return dlg.dispatchEvent(new Event("cancel", { cancelable: true })), true;
+    if (!$("downMenu").hidden) return ($("downMenu").hidden = true);
+    if (!$("pRates").hidden) return ($("pRates").hidden = true);
+    if (editor) return closeEditor(true), true;
+    if (!$("find").hidden) return toggleFind(false), true;
+    if (!$("region").hidden) return closeRegion(), true;
+    if (isFull) return setFull(false), true;
+    if (S.sel) return dropSel(), true;
+    if (S.docEdit) return leaveEdit(), true;
+    if (S.kind || !$("info").hidden) return toMain(), true;
+    return false;
+  };
+  // 글자 복사: 화면이 막으면 앱에 맡긴다
+  const clip = navigator.clipboard, write = clip?.writeText?.bind(clip);
+  const viaApp = (t) => { if (!DROID.copyText(String(t))) throw new Error("복사할 수 없습니다."); };
+  if (clip) clip.writeText = (t) => (write ? write(t) : Promise.reject()).catch(() => viaApp(t));
+}
 
 // ───────────────────────── 최근 파일·끌어다 놓기·시작 ─────────────────────────
 function recentList() { try { return JSON.parse(localStorage.getItem("recent") ?? "[]"); } catch { return []; } }
@@ -3745,7 +3791,7 @@ function showRecent() {
   }));
 }
 
-$("filePick").onchange = (e) => { openFileObject(e.target.files[0]); e.target.value = ""; };
+$("filePick").onchange = (e) => { openFileObject(e.target.files[0], pickedInApp()); e.target.value = ""; };
 
 if (T) {
   const win = T.window.getCurrentWindow();
@@ -3799,7 +3845,8 @@ if (T) {
 } else {
   // 크롬북 파일 앱의 '연결 프로그램'으로 열었을 때
   if ("launchQueue" in window) window.launchQueue.setConsumer(async (p) => { const h = p.files?.[0]; if (h) openHandle(h); });
-  if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
+  if ("serviceWorker" in navigator && window.isSecureContext && !DROID) navigator.serviceWorker.register("sw.js").catch(() => {});
+  if (DROID) installApp();
   window.addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dragging"); });
   window.addEventListener("dragleave", () => document.body.classList.remove("dragging"));
   window.addEventListener("drop", async (e) => {
@@ -3816,9 +3863,12 @@ window.addEventListener("contextmenu", (e) => { if (!/^(INPUT|TEXTAREA)$/.test(e
 
 const dragger = installDrag({
   S, viewer, pagesEl, inset: 74, busy: () => !!drag || !!S.docEdit,
+  // 펜을 쓰는 사람의 손가락: 그리기 도구에서도 그리지 않고 화면을 옮긴다
+  fingerPan: (e) => touch.pen() && !touch.pinching() && ["pen", "hl", "eraser"].includes(S.tool) && e.target.classList?.contains("ov"),
   onHand: handDown, onTap: handTap, needText: (p) => { if (!p.tl) buildTextLayer(p); },
   cursorAt: (p, e) => { if (onHandle(p, e)) return "nwse-resize"; if (linkAt(p, e)) return "pointer"; const q = toPage(p, e), a = hitAnnot(p, q, 5 / scale()); return a && !PEEK ? (a === S.sel?.a ? "move" : "pointer") : ""; },
 });
+touch = installTouch({ viewer, S, setZoom, zoomable: () => S.pages.length > 0 || S.kind === "html", cancel: () => { cancelDrag(); dragger.cancel(); } });
 const memo = installMemo({ toast, openMenu, saveText, selected: pickedText, onLayout: memoLayout });
 document.addEventListener("paste", (e) => { const t = document.activeElement; if (PEEK || $("dlg").open || S.docEdit || e.defaultPrevented || /^(INPUT|TEXTAREA)$/.test(t?.tagName) || t?.isContentEditable) return; memo.pasteFromDoc(e); });
 showRecent();

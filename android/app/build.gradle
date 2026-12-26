@@ -1,0 +1,48 @@
+// 갤럭시 탭(안드로이드)용 미리보기: 웹 앱(../docs)을 앱 안에 담아 WebView로 띄운다. 외부 라이브러리 없음.
+import groovy.json.JsonSlurper
+
+plugins { id "com.android.application" }
+
+def appVersion = new JsonSlurper().parse(file("../../src-tauri/tauri.conf.json")).version
+def (major, minor, patch) = appVersion.tokenize(".").collect { it as int }
+// 서명 키: 환경 변수로 준다. 없으면 시험용 키로 서명한다(그 파일로는 나중에 덮어 설치할 수 없다).
+def keyFile = System.getenv("MIRIBOGI_KEYSTORE")
+
+android {
+    namespace "app.miribogi.viewer"
+    compileSdk 35
+    defaultConfig {
+        applicationId "app.miribogi.viewer"
+        minSdk 29
+        targetSdk 35
+        versionCode major * 10000 + minor * 100 + patch
+        versionName appVersion
+    }
+    signingConfigs {
+        release {
+            if (keyFile) {
+                storeFile file(keyFile)
+                storePassword System.getenv("MIRIBOGI_KEYSTORE_PASSWORD")
+                keyAlias "miribogi"
+                keyPassword System.getenv("MIRIBOGI_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig keyFile ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    sourceSets { main { assets.srcDirs += layout.buildDirectory.dir("web") } }
+    lint { abortOnError false }
+}
+
+// 웹 앱 묶음(node web/build.mjs 가 만든 docs/)을 assets/www 로 옮긴다. 웹 설치용 파일은 뺀다.
+def webAssets = tasks.register("webAssets", Sync) {
+    from("../../docs") { exclude "sw.js", "manifest.webmanifest", ".nojekyll" }
+    rename '(.+)\\.gz$', '$1.gz_'   // 빌드 도구가 .gz 파일을 멋대로 풀어 이름을 바꾸지 않게(글자 인식 자료). 앱이 원래 이름으로 내어 준다.
+    into layout.buildDirectory.dir("web/www")
+}
+tasks.named("preBuild") { dependsOn webAssets }

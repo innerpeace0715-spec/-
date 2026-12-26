@@ -55,6 +55,7 @@
 
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
+html { touch-action: pan-x pan-y; }   /* 두 손가락 확대는 앱이 직접 한다(도구 막대까지 커지지 않게) */
 body {
   position: relative; overflow: hidden; user-select: none;
   background: var(--base); color: var(--text);
@@ -184,7 +185,7 @@ body.empty #opts, body.info #opts { display: none; }
 
 /* ── 본문: 쪽들이 도구 막대 아래로 흘러 지나간다 ── */
 #body { position: absolute; inset: 0; z-index: 1; }
-#viewer { position: absolute; inset: 0; overflow: auto; overflow-anchor: none; }   /* 쪽 크기가 바뀔 때 보던 자리는 app.js가 지킨다 */
+#viewer { position: absolute; inset: 0; overflow: auto; overflow-anchor: none; touch-action: pan-x pan-y; }   /* 쪽 크기가 바뀔 때 보던 자리는 app.js가 지킨다 */
 body:not(.noside):not(.empty) #viewer { padding-left: 176px; }
 #pages {
   display: flex; flex-direction: column; align-items: center; gap: 18px;
@@ -601,6 +602,8 @@ dialog.keys .krowend .knote { flex: 1; }
   #print img:last-child { break-after: auto; }
 }
 
+/* 손가락으로 누르는 화면: 단추 모양은 그대로 두고 눌리는 자리만 위아래로 넓힌다 */
+@media (any-pointer: coarse) { #bar .ib::after, #bar .tb::after { content: ""; position: absolute; inset: -9px -1px; } }
 @media (max-width: 1240px) { #docInfo { display: none; } }
 @media (max-width: 1120px) { #btnKeys { display: none; } }
 @media (max-width: 1080px) { #btnPrint { display: none; } #colors { gap: 4px; padding: 3px 6px; } #bar { gap: 6px; padding: 0 8px; } }

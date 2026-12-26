@@ -437,7 +437,7 @@ export function sanitize(html) {
 
 export const FRAME_CSS = `
   :root { color-scheme: light; }
-  html { background: #f2f2f7; }
+  html { background: #f2f2f7; touch-action: pan-x pan-y; }
   body { margin: 0; padding: 28px 24px 40px; font: 15px/1.65 "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", "맑은 고딕", sans-serif; color: #1d1d1f; -webkit-font-smoothing: antialiased; }
   body > .sheet { background: #fff; max-width: 860px; margin: 0 auto; padding: 52px 60px; border-radius: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 8px 30px rgba(0,0,0,.08); overflow-x: auto; }
   body > .sheet.wide { max-width: none; width: max-content; min-width: min(860px, 100%); padding: 28px 32px; }

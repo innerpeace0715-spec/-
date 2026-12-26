@@ -395,7 +395,12 @@ export function installDrag(o) {
 
   const onBar = (e) => e.target === viewer && (e.offsetX > viewer.clientWidth || e.offsetY > viewer.clientHeight);
   viewer.addEventListener("pointerdown", (e) => {
-    if (!S.pages.length || e.pointerType === "touch" || onBar(e) || o.busy()) return;
+    if (!S.pages.length || onBar(e) || o.busy()) return;
+    if (e.pointerType === "touch") {
+      if (!o.fingerPan?.(e)) return;   // 손가락은 브라우저가 화면을 옮긴다. 펜을 쓰는 중의 그리기 도구에서만 직접 옮긴다.
+      stopGlide(); e.preventDefault(); e.stopPropagation(); viewer.setPointerCapture(e.pointerId);
+      return startPan(e);
+    }
     stopGlide();
     const grab = e.button === 1 || (e.button === 0 && spaceHeld);
     if (!grab && (e.button !== 0 || S.tool !== "hand" || e.target.tagName === "TEXTAREA")) return;

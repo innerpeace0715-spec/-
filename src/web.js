@@ -1,4 +1,4 @@
-// 크롬북(웹 앱) 전용 도구: zip 읽기, 최근 파일(파일 핸들) 기억.
+// 크롬북(웹 앱)·갤럭시 탭(안드로이드 앱) 전용 도구: zip 읽기, 최근 파일 기억, 앱과 파일 주고받기.
 // Windows 앱에서는 쓰지 않는다(압축은 앱이 직접 풀고, 최근 항목은 경로로 기억한다).
 
 /**
@@ -75,7 +75,7 @@ export async function rememberHandle(handle) {
   if (!handle?.name) return;
   const list = await recentHandles();
   const keep = [];
-  for (const it of list) { try { if (!(await it.handle.isSameEntry(handle))) keep.push(it); } catch { keep.push(it); } }
+  for (const it of list) { try { if (!(handle.uri ? it.handle.uri === handle.uri : await it.handle.isSameEntry(handle))) keep.push(it); } catch { keep.push(it); } }
   await tx("readwrite", (s) => s.put([{ name: handle.name, handle }, ...keep].slice(0, 6), "list")).catch(() => {});
 }
 export async function forgetHandle(i) {
@@ -84,7 +84,12 @@ export async function forgetHandle(i) {
   await tx("readwrite", (s) => s.put(list, "list")).catch(() => {});
 }
 /** 핸들에서 파일 꺼내기(권한이 없으면 묻는다: 사용자가 누른 뒤에 불러야 한다) */
-export async function fileFromHandle(handle) {
+export async function fileFromHandle(handle, media) {
+  if (handle.uri) {   // 갤럭시 탭: 전에 고른 파일의 주소
+    const o = JSON.parse(DROID?.open(handle.uri) || "{}");
+    if (!o.url) throw new Error("파일을 찾을 수 없거나 읽을 권한이 없습니다. 다시 열어 주세요.");
+    return appFile(o, media?.(o.name));
+  }
   if ((await handle.queryPermission?.({ mode: "read" })) !== "granted" && (await handle.requestPermission?.({ mode: "read" })) !== "granted") throw new Error("파일을 읽을 권한이 없습니다.");
   return handle.getFile();
 }
@@ -92,6 +97,7 @@ export async function fileFromHandle(handle) {
 /** 내려받기: 저장 창(있으면) 또는 브라우저 내려받기 */
 /** avoid: 원본 파일의 자리. 여기에는 덮어쓰지 않는다. */
 export async function saveBlob(blob, name, avoid = null) {
+  if (DROID) return saveInApp(blob, name);
   if (window.showSaveFilePicker) {
     const ext = name.includes(".") ? name.slice(name.lastIndexOf(".")) : "";
     let h;
@@ -118,4 +124,41 @@ export async function looksHevc(file) {
   };
   const N = 4 * 1024 * 1024;   // 코덱 정보(moov)는 보통 맨 앞이나 맨 뒤에 있다
   return (await scan(file.slice(0, N))) || (file.size > N && (await scan(file.slice(-N))));
+}
+
+// ───── 갤럭시 탭(안드로이드 앱): 파일은 앱이 건네는 주소로 읽고, 저장·인쇄는 앱에 맡긴다 ─────
+export const DROID = window.MiribogiAndroid ?? null;
+/** 앱이 건넨 동영상·소리 파일. 통째로 읽지 않고 주소(url)로 틀며, 필요한 조각만 읽는다. */
+class AppFile {
+  constructor(o) { this.name = o.name; this.size = o.size || 0; this.lastModified = o.modified || Date.now(); this.url = o.url; this.type = ""; }
+  async arrayBuffer() { return (await read(this.url)).arrayBuffer(); }
+  slice(a = 0, b = this.size) {
+    if (a < 0) a = Math.max(0, this.size + a);
+    return { arrayBuffer: async () => (b > a ? (await read(this.url, { Range: `bytes=${a}-${b - 1}` })).arrayBuffer() : new ArrayBuffer(0)) };
+  }
+}
+async function read(url, headers) {
+  const r = await fetch(url, headers ? { headers } : undefined);
+  if (!r.ok) throw new Error("파일을 읽을 수 없습니다.");
+  return r;
+}
+/** 앱이 알려 준 파일({ name, url, size, modified })을 파일 객체로. media: 동영상·소리인가 */
+export async function appFile(o, media) {
+  if (media) return new AppFile(o);
+  return new File([await (await read(o.url)).blob()], o.name, { lastModified: o.modified || Date.now() });
+}
+/** 방금 파일 고르기 창에서 고른 파일의 자리(최근 항목에 기억할 것). 없으면 null */
+export function pickedInApp() { try { const o = JSON.parse(DROID?.picked() || "null"); return o?.uri ? { name: o.name, uri: o.uri } : null; } catch { return null; } }
+/** ‘다운로드/미리보기’ 폴더에 새 파일로 저장한다(같은 이름이 있으면 번호가 붙는다). 저장된 이름을 돌려준다. */
+async function saveInApp(blob, name) {
+  if (blob.url) blob = await (await read(blob.url)).blob();
+  const id = DROID.saveBegin(name);
+  if (!id) throw new Error("저장할 곳을 만들 수 없습니다.");
+  const STEP = 3 * 256 * 1024, b64 = (part) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result.slice(r.result.indexOf(",") + 1)); r.onerror = () => rej(r.error); r.readAsDataURL(part); });
+  try {
+    for (let at = 0; at < blob.size; at += STEP) if (!DROID.saveChunk(id, await b64(blob.slice(at, at + STEP)))) throw new Error("저장 공간이 모자라거나 쓸 수 없습니다.");
+  } catch (e) { DROID.saveEnd(id, false); throw e; }
+  const out = DROID.saveEnd(id, true);
+  if (!out) throw new Error("저장을 마치지 못했습니다.");
+  return out;
 }
